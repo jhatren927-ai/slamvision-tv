@@ -92,6 +92,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
     private lateinit var supportView: SupportView
     private lateinit var supportNoteView: SupportNoteView
     private lateinit var archiveView: ArchiveSearchView
+    private lateinit var archiveLater: ArchiveWatchLater
     private lateinit var exitMenu: ExitMenuView
     private var launchNotePending = false
     private var launchNoteConsidered = false
@@ -264,9 +265,12 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         odView.listener = this
         odView.bookmarks = bookmarks
         odView.voiceAvailable = voiceIntent().resolveActivity(packageManager) != null
+        archiveLater = ArchiveWatchLater(prefs)
+        odView.archiveLater = archiveLater
         archiveView = ArchiveSearchView(this, io).also { v ->
             v.visibility = View.GONE
             v.listener = this
+            v.watchLater = archiveLater
             v.voiceAvailable = odView.voiceAvailable
             val root = odView.parent as FrameLayout
             root.addView(v, root.indexOfChild(odView) + 1, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -715,8 +719,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
     internal fun debugArchiveVisible() = archiveVisible()
     internal fun debugExitMenuVisible() = ::exitMenu.isInitialized && exitMenu.visibility == View.VISIBLE
 
-    /** Stops live TV and opens Search Archive.org (from the On Demand rail or the BACK menu). */
-    private fun openArchiveSearch() {
+    /** Stops live TV and opens Search Archive.org (from the On Demand rail or the BACK menu); [saved] = the Watch later list. */
+    private fun openArchiveSearch(saved: Boolean = false) {
         token++
         cancelPlaybackTimers()
         main.removeCallbacks(tuneRunnable)
@@ -727,10 +731,17 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         guideView.visibility = View.GONE
         hideStatus()
         odView.visibility = View.GONE
-        archiveView.show()
+        archiveView.show(saved)
+        if (!shortcutsLoaded) {
+            shortcutsLoaded = true
+            io.execute { runCatching { ArchiveApi.shortcuts() }.getOrNull()?.let { s -> main.post { archiveView.shortcuts = s } } }
+        }
     }
+    private var shortcutsLoaded = false
 
     override fun onOpenArchiveSearch() = openArchiveSearch()
+
+    override fun onOpenArchiveLater() = openArchiveSearch(saved = true)
 
     override fun onArchiveClose() {
         archiveView.visibility = View.GONE

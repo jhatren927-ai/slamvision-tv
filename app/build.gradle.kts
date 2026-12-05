@@ -22,14 +22,14 @@ android {
         minSdk = 21
         targetSdk = 35
         // Bump BOTH of these for every release you ship.
-        versionCode = 14
-        versionName = "1.7.0"
+        versionCode = 15
+        versionName = "1.7.1"
 
         // Where the channels/guide/now-playing feeds come from.
         buildConfigField("String", "API_BASE", "\"https://ring-channel-tv.emergent.host\"")
         // Optional update check. Leave empty ("") to turn it off.
         // Example: "https://ring-channel-tv.emergent.host/slamvision-version.json"
-        buildConfigField("String", "UPDATE_CHECK_URL", "\"\"")
+        buildConfigField("String", "UPDATE_CHECK_URL", "\"https://ring-channel-tv.emergent.host/slamvision-version.json\"")
     }
 
     signingConfigs {

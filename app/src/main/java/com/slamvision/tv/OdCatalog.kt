@@ -87,7 +87,7 @@ data class OdSub(val label: String, val badge: String, val count: Int, val query
 
 /** One entry in the left rail. */
 class OdSection(val title: String, val kind: Kind, val subs: List<OdSub> = emptyList(), val emptyText: String = "") {
-    enum class Kind { ARCHIVE, SEARCH, CONTINUE, NEW, GROUP }
+    enum class Kind { ARCHIVE, SEARCH, CONTINUE, LATER, NEW, GROUP }
 }
 
 /** Pure helpers for the On Demand screen (unit-tested). */
@@ -172,12 +172,14 @@ object OdCatalog {
     private fun chSub(c: Channel) = OdSub(c.displayName(), c.number.toString().padStart(2, '0'), c.count, OdQuery(OdQuery.Kind.CHANNEL, channelId = c.id))
 
     /** Left rail: Search, Continue watching, Just added, channels by kind, wrestlers, years. */
-    fun buildSections(channels: List<Channel>, wrestlers: List<Wrestler>?, hasContinue: Boolean, thisYear: Int): List<OdSection> {
+    fun buildSections(channels: List<Channel>, wrestlers: List<Wrestler>?, hasContinue: Boolean, thisYear: Int, hasLater: Boolean = false): List<OdSection> {
         val out = ArrayList<OdSection>()
         // First tile: Search Archive.org & Watch (its own screen, watch only).
         out.add(OdSection("SEARCH ARCHIVE.ORG", OdSection.Kind.ARCHIVE))
         out.add(OdSection("SEARCH", OdSection.Kind.SEARCH))
         if (hasContinue) out.add(OdSection("CONTINUE WATCHING", OdSection.Kind.CONTINUE))
+        // Archive.org search results saved on this TV (opens the search screen's grid)
+        if (hasLater) out.add(OdSection("WATCH LATER", OdSection.Kind.LATER))
         out.add(OdSection("JUST ADDED", OdSection.Kind.NEW))
         val sorted = channels.sortedBy { it.number }
         val byCat = sorted.groupBy { it.category.lowercase(Locale.US) }

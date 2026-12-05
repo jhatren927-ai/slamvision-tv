@@ -1,0 +1,13 @@
+{
+  "versionCode": 15,
+  "versionName": "1.7.1",
+  "message": "New: Search Archive.org, a Watch later list and starter searches in On Demand.",
+  "downloaderCode": "3059600",
+  "url": "https://github.com/jhatren927-ai/slamvision-tv/releases/latest/download/SlamVision.apk",
+  "roku": {
+    "versionCode": 10600,
+    "versionName": "1.6",
+    "message": "New: Watch later and starter searches in Search Archive.org.",
+    "url": "https://github.com/jhatren927-ai/slamvision-iptv/releases/download/roku-guidefix-test/slamvision-roku-guidefix.zip"
+  }
+}

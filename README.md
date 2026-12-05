@@ -9,7 +9,12 @@ https://github.com/jhatren927-ai/slamvision-tv/releases/latest/download/SlamVisi
 If you see "App not installed", uninstall the old SlamVision once (Settings › Applications › SlamVision › Uninstall),
 then install again from the link above. After that, updates install over the top as usual.
 
-## What's new in 1.7.0
+## What's new in 1.7.1
+- **Watch later**: save any Archive.org search result (+ WATCH LATER on its screen); On Demand › WATCH LATER lists them.
+- **Starter searches** (WCW Nitro, 1985 wrestling, Hulk Hogan, Memphis wrestling, ECW) on every Search Archive.org screen.
+- **Update notice**: the app tells you when a newer SlamVision is out.
+
+## 1.7.0
 - **Search Archive.org** is the first tile in On Demand: type (or use the keyboard's mic), browse posters,
   open a title, pick a season and episode, and watch. Watch only: nothing is added to a channel.
 - **BACK on live TV** opens one menu: ON DEMAND · SEARCH ARCHIVE.ORG · KEEP WATCHING · LEAVE.

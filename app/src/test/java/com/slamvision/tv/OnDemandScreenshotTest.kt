@@ -78,6 +78,7 @@ class OnDemandScreenshotTest {
             override fun onCloseOnDemand() {}
             override fun onVoiceSearch() {}
             override fun onOpenArchiveSearch() { archiveOpened++ }
+            override fun onOpenArchiveLater() {}
             override fun onLoadList(list: OdList) {
                 val p = pageFor(list.query, list.nextPage)
                 list.loading = false
@@ -155,6 +156,7 @@ class OnDemandScreenshotTest {
             override fun onCloseOnDemand() {}
             override fun onVoiceSearch() {}
             override fun onOpenArchiveSearch() {}
+            override fun onOpenArchiveLater() {}
             override fun onLoadList(list: OdList) { list.loading = false; v.listUpdated() }
         }
         v.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY))

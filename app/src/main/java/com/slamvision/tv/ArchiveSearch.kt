@@ -48,6 +48,8 @@ class ArchiveError(message: String) : Exception(message)
 
 object ArchiveApi {
     const val NOT_ANSWERING = "Archive.org isn't answering, try again"
+    /** Starter searches; the site's /api/archive/shortcuts list replaces these when it answers. */
+    val DEFAULT_SHORTCUTS = listOf("WCW Nitro", "1985 wrestling", "Hulk Hogan", "Memphis wrestling", "ECW")
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
@@ -58,6 +60,13 @@ object ArchiveApi {
     fun search(q: String, page: Int): ArchivePage = parsePage(get(searchUrl(Api.BASE, q, page)))
 
     fun item(id: String): ArchiveItem = parseItem(get(itemUrl(Api.BASE, id)))
+
+    fun shortcuts(): List<String> = parseShortcuts(get("${Api.BASE}/api/archive/shortcuts"))
+
+    fun parseShortcuts(text: String): List<String> {
+        val arr = JSONObject(text).optJSONArray("shortcuts") ?: return emptyList()
+        return (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotEmpty() }.take(8)
+    }
 
     /** One try with a long wait: the site already waits up to 20 s on Archive.org. */
     private fun get(url: String): String {

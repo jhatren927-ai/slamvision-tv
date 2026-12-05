@@ -33,12 +33,15 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
         fun onLoadList(list: OdList)
         fun onVoiceSearch()
         fun onOpenArchiveSearch()
+        fun onOpenArchiveLater()
     }
 
     private enum class Focus { RAIL, SUB, LIST }
 
     var listener: Listener? = null
     var bookmarks: Bookmarks? = null
+    /** Archive.org results saved on this TV: the WATCH LATER rail entry shows when it has any. */
+    var archiveLater: ArchiveWatchLater? = null
     var voiceAvailable = false
     private var channels: List<Channel> = emptyList()
     private var channelById: Map<String, Channel> = emptyMap()
@@ -190,7 +193,8 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
 
     private fun rebuildSections() {
         val oldTitle = sections.getOrNull(sec)?.title
-        sections = OdCatalog.buildSections(channels, wrestlers, continueList.items.isNotEmpty(), Calendar.getInstance().get(Calendar.YEAR))
+        sections = OdCatalog.buildSections(channels, wrestlers, continueList.items.isNotEmpty(), Calendar.getInstance().get(Calendar.YEAR),
+            hasLater = (archiveLater?.count() ?: 0) > 0)
         sec = sections.indexOfFirst { it.title == oldTitle }.takeIf { it >= 0 } ?: sec.coerceIn(0, max(0, sections.lastIndex))
         if (sections.getOrNull(sec)?.kind == OdSection.Kind.CONTINUE && continueList.items.isEmpty()) sec = 0
         message = if (channels.isEmpty()) message else null
@@ -220,7 +224,7 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
     private fun baseQuery(): OdQuery? {
         val s = section() ?: return null
         return when (s.kind) {
-            OdSection.Kind.ARCHIVE -> null
+            OdSection.Kind.ARCHIVE, OdSection.Kind.LATER -> null
             OdSection.Kind.SEARCH -> query.trim().takeIf { it.length >= 2 }?.let { OdQuery(OdQuery.Kind.SEARCH, q = it) }
             OdSection.Kind.CONTINUE -> continueList.query
             OdSection.Kind.NEW -> OdQuery(OdQuery.Kind.NEW)
@@ -378,6 +382,7 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
             k == KeyEvent.KEYCODE_DPAD_UP -> sec = max(0, sec - 1)
             k == KeyEvent.KEYCODE_DPAD_DOWN -> sec = min(sections.lastIndex, sec + 1)
             s.kind == OdSection.Kind.ARCHIVE && (k == KeyEvent.KEYCODE_DPAD_RIGHT || isOk(k)) -> listener?.onOpenArchiveSearch()
+            s.kind == OdSection.Kind.LATER && (k == KeyEvent.KEYCODE_DPAD_RIGHT || isOk(k)) -> listener?.onOpenArchiveLater()
             k == KeyEvent.KEYCODE_DPAD_RIGHT || isOk(k) -> focus = if (hasSubColumn(s)) Focus.SUB else Focus.LIST
             isBack(k) -> listener?.onCloseOnDemand()
             k == KeyEvent.KEYCODE_DPAD_LEFT -> Unit
@@ -514,6 +519,7 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 e.x < subX -> hit(railHits)?.let {
                     sec = it; focus = Focus.RAIL
                     if (sections.getOrNull(it)?.kind == OdSection.Kind.ARCHIVE) listener?.onOpenArchiveSearch()
+                    if (sections.getOrNull(it)?.kind == OdSection.Kind.LATER) listener?.onOpenArchiveLater()
                 }
                 e.x < listX && s.kind == OdSection.Kind.SEARCH -> kbHits.firstOrNull { it.first.contains(e.x, e.y) }?.let {
                     kbRow = it.second; kbCol = it.third; focus = Focus.SUB; typeKey(kbRows()[it.second][it.third].label)
@@ -600,6 +606,7 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
     private fun listTitle(list: OdList?): Pair<String, String> {
         val s = section() ?: return "" to ""
         if (s.kind == OdSection.Kind.ARCHIVE) return "SEARCH ALL OF ARCHIVE.ORG" to ""
+        if (s.kind == OdSection.Kind.LATER) return "WATCH LATER" to "${archiveLater?.count() ?: 0} SAVED"
         if (s.kind == OdSection.Kind.SEARCH && list == null) return "SEARCH EVERY TAPE" to ""
         list ?: return "" to ""
         val q = list.query
@@ -774,7 +781,9 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 "TRY A WRESTLER (MISAWA), A SHOW (STARRCADE),",
                 "A PROMOTION (ECW) OR A YEAR (1995).",
                 if (voiceAvailable) "OR PICK VOICE SEARCH AND SAY IT." else "",
-            ) else if (s.kind == OdSection.Kind.ARCHIVE) listOf(
+            ) else if (s.kind == OdSection.Kind.LATER) listOf("PRESS OK TO OPEN YOUR SAVED ARCHIVE.ORG TITLES") +
+                archiveLater?.all().orEmpty().take(8).map { "·  " + it.title.uppercase(Locale.US) }
+            else if (s.kind == OdSection.Kind.ARCHIVE) listOf(
                 "PRESS OK TO SEARCH ARCHIVE.ORG",
                 "ANY WRESTLER, SHOW OR PROMOTION ON ARCHIVE.ORG,",
                 "WATCHED RIGHT HERE. NOTHING IS ADDED TO A CHANNEL.",
@@ -905,7 +914,11 @@ class OnDemandView @JvmOverloads constructor(context: Context, attrs: AttributeS
             text(c, feat, pad, y0 + 54 * u, 15 * u, dim, false, w * 0.62f)
         }
         val hint = when (focus) {
-            Focus.RAIL -> if (s.kind == OdSection.Kind.ARCHIVE) "▲▼ CHOOSE  ·  OK SEARCH ARCHIVE.ORG  ·  BACK LIVE TV" else "▲▼ CHOOSE  ·  ▶ OPEN  ·  BACK LIVE TV"
+            Focus.RAIL -> when (s.kind) {
+                OdSection.Kind.ARCHIVE -> "▲▼ CHOOSE  ·  OK SEARCH ARCHIVE.ORG  ·  BACK LIVE TV"
+                OdSection.Kind.LATER -> "▲▼ CHOOSE  ·  OK OPEN WATCH LATER  ·  BACK LIVE TV"
+                else -> "▲▼ CHOOSE  ·  ▶ OPEN  ·  BACK LIVE TV"
+            }
             Focus.SUB -> if (s.kind == OdSection.Kind.SEARCH) "OK TYPE  ·  ▶ RESULTS  ·  BACK MENU" else "▲▼ CHOOSE  ·  ▶ TAPES  ·  CH+/− PAGE  ·  BACK MENU"
             Focus.LIST -> when {
                 t != null && (bookmarks?.get(t.key) ?: 0) > 0 -> "OK RESUME  ·  PLAY/PAUSE START OVER  ·  CH+/− PAGE  ·  BACK"

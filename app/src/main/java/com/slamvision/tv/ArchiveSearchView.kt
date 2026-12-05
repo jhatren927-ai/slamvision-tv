@@ -26,8 +26,9 @@ import kotlin.math.min
 
 /**
  * Search Archive.org & Watch, built for a TV remote. Watch only: nothing here adds or changes a channel.
- *   results  — search box (system keyboard, its mic works) + VOICE, then a poster grid, 24 at a time
- *   details  — poster, year, length, about; seasons and episodes for a series; PLAY; CAN'T PLAY HERE
+ *   results  — search box (system keyboard, its mic works) + VOICE SEARCH, starter searches, then a poster grid
+ *   saved    — the same grid showing this TV's Watch later list (On Demand › WATCH LATER)
+ *   details  — poster, year, length, about; ▶ PLAY and + WATCH LATER; seasons and episodes for a series
  * BACK steps back one screen: details -> results -> On Demand.
  */
 @android.annotation.SuppressLint("ViewConstructor") // built in code with the app's thread pool, never from XML
@@ -39,12 +40,16 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         fun onArchiveVoice()
     }
 
-    private enum class Focus { INPUT, VOICE, GRID, SEASONS, EPISODES, NONE }
+    private enum class Focus { INPUT, VOICE, CHIPS, GRID, ACTIONS, SEASONS, EPISODES, NONE }
 
     var listener: Listener? = null
     /** Site calls; swapped for saved data in tests. They run on [io]. */
     var searchFn: (String, Int) -> ArchivePage = ArchiveApi::search
     var itemFn: (String) -> ArchiveItem = ArchiveApi::item
+    var watchLater: ArchiveWatchLater? = null
+    /** Starter searches, from the site (same list built in). */
+    var shortcuts: List<String> = ArchiveApi.DEFAULT_SHORTCUTS
+        set(v) { field = v.ifEmpty { ArchiveApi.DEFAULT_SHORTCUTS }; chipSel = chipSel.coerceIn(0, field.lastIndex); invalidate() }
     var voiceAvailable = false
         set(v) { field = v; requestLayout(); invalidate() }
 
@@ -52,16 +57,20 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private val posters = PosterCache(io) { invalidate() }
     private val input = EditText(context)
 
-    // results
+    // search results
     private var query = ""
     private var hits: List<ArchiveHit> = emptyList()
     private var page = 0
     private var more = false
     private var loading = false
     private var error: String? = null
+    private var searchToken = 0
+    // Watch later (saved) mode shows this TV's list in the same grid
+    private var savedMode = false
+    private var saved: List<ArchiveHit> = emptyList()
     private var sel = 0
     private var topRow = 0
-    private var searchToken = 0
+    private var chipSel = 0
 
     // details
     private var detailsOpen = false
@@ -72,6 +81,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private var seasonSel = 0
     private var epSel = 0
     private var epTop = 0
+    private var actionSel = 0 // 0 PLAY, 1 WATCH LATER
     private var itemToken = 0
 
     private var focus = Focus.INPUT
@@ -91,11 +101,13 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private val cyan = Color.rgb(143, 211, 255)
     private val red = Color.rgb(239, 68, 68)
     private var u = 1f
-    private val cols = 5
+    private val cols = 6
     private var visRows = 2
 
     // touch hit areas, refreshed every frame
     private val cardHits = ArrayList<Pair<RectF, Int>>()
+    private val chipHits = ArrayList<Pair<RectF, Int>>()
+    private val actionHits = ArrayList<Pair<RectF, Int>>()
     private val seasonHits = ArrayList<Pair<RectF, Int>>()
     private val epHits = ArrayList<Pair<RectF, Int>>()
     private var voiceRect = RectF()
@@ -123,31 +135,45 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
+    private fun shown(): List<ArchiveHit> = if (savedMode) saved else hits
+
     // ------------------------------------------------------------------ open / search
 
-    /** Opens the search; with no results yet the search box is focused (OK brings up the keyboard). */
-    fun show() {
+    /** Opens the search (or, with [savedList], this TV's Watch later list). */
+    fun show(savedList: Boolean = false) {
         visibility = VISIBLE
-        if (detailsOpen) focusDetails()
-        else if (hits.isNotEmpty()) setFocus(Focus.GRID)
-        else setFocus(Focus.INPUT)
+        if (savedList != savedMode || savedList) {
+            savedMode = savedList
+            if (savedList) saved = watchLater?.all().orEmpty()
+            detailsOpen = false
+            input.visibility = VISIBLE
+            sel = 0; topRow = 0
+        }
+        when {
+            detailsOpen -> focusDetails()
+            shown().isNotEmpty() -> setFocus(Focus.GRID)
+            savedMode -> setFocus(Focus.CHIPS)
+            else -> setFocus(Focus.INPUT)
+        }
         invalidate()
     }
 
-    internal fun debugHits() = hits.size
+    internal fun debugHits() = shown().size
     internal fun debugDetailsOpen() = detailsOpen
     internal fun debugFocus() = focus.name
     internal fun debugError() = error ?: itemError
     internal fun debugSeasons() = seasons
+    internal fun debugSavedMode() = savedMode
+    internal fun debugQuery() = query
 
     /** Back from a video: the details screen it was started from. */
     fun showDetails() {
         visibility = VISIBLE
-        if (detailsOpen) focusDetails() else show()
+        if (detailsOpen) focusDetails() else show(savedMode)
         invalidate()
     }
 
-    /** Voice result (or a test): search for it straight away. */
+    /** Voice result, a starter search (or a test): search for it straight away. */
     fun search(q: String) {
         input.setText(q)
         input.setSelection(input.text.length)
@@ -158,6 +184,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         val q = input.text.toString().trim()
         if (q.isEmpty()) return
         hideKeyboard()
+        savedMode = false
         query = q
         hits = emptyList()
         page = 0
@@ -190,7 +217,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
                     more = pg.more && pg.results.isNotEmpty()
                     error = null
                 }.onFailure { error = it.message ?: ArchiveApi.NOT_ANSWERING }
-                if (focus == Focus.GRID && hits.isEmpty()) setFocus(Focus.INPUT)
+                if (!savedMode && focus == Focus.GRID && hits.isEmpty()) setFocus(Focus.INPUT)
                 invalidate()
             }
         }
@@ -203,7 +230,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         item = null
         itemError = null
         seasons = emptyList()
-        seasonSel = 0; epSel = 0; epTop = 0
+        seasonSel = 0; epSel = 0; epTop = 0; actionSel = 0
         setFocus(Focus.NONE)
         val token = ++itemToken
         io.execute {
@@ -223,19 +250,24 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
 
     private fun focusDetails() {
         val it2 = item
-        focus = when {
-            it2 == null || !it2.hit.playable -> Focus.NONE
-            seasons.size > 1 -> Focus.SEASONS
-            else -> Focus.EPISODES
-        }
+        focus = if (it2 == null || !it2.hit.playable) Focus.NONE else Focus.ACTIONS
         requestFocus()
     }
 
     private fun closeDetails() {
         detailsOpen = false
-        input.visibility = VISIBLE
         itemToken++
-        setFocus(if (hits.isNotEmpty()) Focus.GRID else Focus.INPUT)
+        input.visibility = VISIBLE
+        if (savedMode) {
+            // something may have been removed from the list
+            saved = watchLater?.all().orEmpty()
+            sel = sel.coerceIn(0, max(0, saved.lastIndex))
+        }
+        setFocus(when {
+            shown().isNotEmpty() -> Focus.GRID
+            savedMode -> Focus.CHIPS
+            else -> Focus.INPUT
+        })
         invalidate()
     }
 
@@ -255,20 +287,27 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    /** Episodes shown on the right: the picked season's, or the one video. */
-    private fun episodeRows(): List<ArchiveEpisode?> {
+    /** The picked season's episodes; empty for a single video (it plays from ▶ PLAY). */
+    private fun episodeRows(): List<ArchiveEpisode> {
         val it2 = item ?: return emptyList()
-        if (!it2.hit.playable) return emptyList()
-        if (seasons.isEmpty()) return listOf(null) // a single video: one PLAY row
+        if (!it2.hit.playable || seasons.isEmpty()) return emptyList()
         return seasons[seasonSel.coerceIn(0, seasons.lastIndex)].episodes
     }
 
-    private fun playSelected() {
+    private fun play(episode: ArchiveEpisode?) {
         val it2 = item ?: return
-        val rows = episodeRows()
-        if (rows.isEmpty()) return
-        listener?.onArchivePlay(it2, rows[epSel.coerceIn(0, rows.lastIndex)])
+        listener?.onArchivePlay(it2, episode)
     }
+
+    /** ▶ PLAY: the single video, or the first episode of the picked season. */
+    private fun playFirst() = play(episodeRows().firstOrNull())
+
+    private fun toggleLater() {
+        val h = item?.hit ?: detailHit ?: return
+        watchLater?.toggle(h.copy(synopsis = ""))
+    }
+
+    private fun isSaved(id: String) = watchLater?.has(id) == true
 
     // ------------------------------------------------------------------ keys
 
@@ -281,7 +320,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         if (detailsOpen) { detailsKey(k, first); invalidate(); return true }
         when (focus) {
             Focus.INPUT -> when {
-                k == KeyEvent.KEYCODE_DPAD_DOWN -> if (hits.isNotEmpty()) setFocus(Focus.GRID)
+                k == KeyEvent.KEYCODE_DPAD_DOWN -> setFocus(Focus.CHIPS)
                 k == KeyEvent.KEYCODE_DPAD_UP -> Unit
                 k == KeyEvent.KEYCODE_DPAD_RIGHT && input.selectionEnd.let { it < 0 || it >= input.text.length } && voiceAvailable -> setFocus(Focus.VOICE)
                 isBack(k) -> if (first) { hideKeyboard(); listener?.onArchiveClose() }
@@ -292,11 +331,20 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             }
             Focus.VOICE -> when {
                 k == KeyEvent.KEYCODE_DPAD_LEFT -> setFocus(Focus.INPUT)
-                k == KeyEvent.KEYCODE_DPAD_DOWN -> if (hits.isNotEmpty()) setFocus(Focus.GRID)
+                k == KeyEvent.KEYCODE_DPAD_DOWN -> setFocus(Focus.CHIPS)
                 isOk(k) -> if (first) listener?.onArchiveVoice()
                 isBack(k) -> if (first) listener?.onArchiveClose()
                 k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
                 else -> return false
+            }
+            Focus.CHIPS -> when {
+                k == KeyEvent.KEYCODE_DPAD_LEFT -> chipSel = max(0, chipSel - 1)
+                k == KeyEvent.KEYCODE_DPAD_RIGHT -> chipSel = min(shortcuts.lastIndex, chipSel + 1)
+                k == KeyEvent.KEYCODE_DPAD_UP -> setFocus(Focus.INPUT)
+                k == KeyEvent.KEYCODE_DPAD_DOWN -> if (shown().isNotEmpty()) setFocus(Focus.GRID)
+                isOk(k) -> if (first) shortcuts.getOrNull(chipSel)?.let { search(it) }
+                isBack(k) -> if (first) listener?.onArchiveClose()
+                k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.INPUT)
             }
             else -> gridKey(k, first)
         }
@@ -305,16 +353,17 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     }
 
     private fun gridKey(k: Int, first: Boolean) {
-        val n = hits.size
+        val list = shown()
+        val n = list.size
         when {
             k == KeyEvent.KEYCODE_DPAD_LEFT -> if (sel % cols > 0) sel--
             k == KeyEvent.KEYCODE_DPAD_RIGHT -> if (sel % cols < cols - 1 && sel + 1 < n) sel++
-            k == KeyEvent.KEYCODE_DPAD_UP -> if (sel >= cols) sel -= cols else setFocus(Focus.INPUT)
+            k == KeyEvent.KEYCODE_DPAD_UP -> if (sel >= cols) sel -= cols else setFocus(Focus.CHIPS)
             k == KeyEvent.KEYCODE_DPAD_DOWN -> if (sel + cols < n) sel += cols else if (sel / cols < (n - 1) / cols) sel = n - 1
             k == KeyEvent.KEYCODE_CHANNEL_DOWN || k == KeyEvent.KEYCODE_PAGE_DOWN -> sel = min(max(0, n - 1), sel + cols * visRows)
             k == KeyEvent.KEYCODE_CHANNEL_UP || k == KeyEvent.KEYCODE_PAGE_UP -> sel = max(0, sel - cols * visRows)
-            isOk(k) || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (first) hits.getOrNull(sel)?.let { openDetails(it) } ?: run {
-                if (error != null && !loading) { error = null; loadPage(page + 1) }
+            isOk(k) || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (first) list.getOrNull(sel)?.let { openDetails(it) } ?: run {
+                if (!savedMode && error != null && !loading) { error = null; loadPage(page + 1) }
             }
             k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.INPUT)
             isBack(k) -> if (first) listener?.onArchiveClose()
@@ -326,18 +375,28 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         when {
             isBack(k) -> if (first) closeDetails()
             k == KeyEvent.KEYCODE_MENU -> if (first) { closeDetails(); setFocus(Focus.INPUT) }
+            focus == Focus.ACTIONS -> when {
+                k == KeyEvent.KEYCODE_DPAD_LEFT -> actionSel = 0
+                k == KeyEvent.KEYCODE_DPAD_RIGHT -> actionSel = 1
+                k == KeyEvent.KEYCODE_DPAD_DOWN -> when {
+                    seasons.size > 1 -> focus = Focus.SEASONS
+                    rows.isNotEmpty() -> focus = Focus.EPISODES
+                }
+                isOk(k) -> if (first) { if (actionSel == 0) playFirst() else toggleLater() }
+                k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || k == KeyEvent.KEYCODE_MEDIA_PLAY -> if (first) playFirst()
+            }
             focus == Focus.SEASONS -> when {
-                k == KeyEvent.KEYCODE_DPAD_UP -> if (seasonSel > 0) { seasonSel--; epSel = 0; epTop = 0 }
+                k == KeyEvent.KEYCODE_DPAD_UP -> if (seasonSel > 0) { seasonSel--; epSel = 0; epTop = 0 } else focus = Focus.ACTIONS
                 k == KeyEvent.KEYCODE_DPAD_DOWN -> if (seasonSel < seasons.lastIndex) { seasonSel++; epSel = 0; epTop = 0 }
                 k == KeyEvent.KEYCODE_DPAD_RIGHT || isOk(k) -> if (rows.isNotEmpty()) focus = Focus.EPISODES
             }
             focus == Focus.EPISODES -> when {
-                k == KeyEvent.KEYCODE_DPAD_UP -> epSel = max(0, epSel - 1)
+                k == KeyEvent.KEYCODE_DPAD_UP -> if (epSel > 0) epSel-- else focus = Focus.ACTIONS
                 k == KeyEvent.KEYCODE_DPAD_DOWN -> epSel = min(max(0, rows.lastIndex), epSel + 1)
                 k == KeyEvent.KEYCODE_CHANNEL_DOWN || k == KeyEvent.KEYCODE_PAGE_DOWN -> epSel = min(max(0, rows.lastIndex), epSel + 6)
                 k == KeyEvent.KEYCODE_CHANNEL_UP || k == KeyEvent.KEYCODE_PAGE_UP -> epSel = max(0, epSel - 6)
                 k == KeyEvent.KEYCODE_DPAD_LEFT -> if (seasons.size > 1) focus = Focus.SEASONS
-                isOk(k) || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || k == KeyEvent.KEYCODE_MEDIA_PLAY -> if (first) playSelected()
+                isOk(k) || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || k == KeyEvent.KEYCODE_MEDIA_PLAY -> if (first) rows.getOrNull(epSel)?.let { play(it) }
             }
         }
     }
@@ -348,11 +407,13 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         if (event.action != MotionEvent.ACTION_UP) return true
         val x = event.x; val y = event.y
         if (detailsOpen) {
+            actionHits.firstOrNull { it.first.contains(x, y) }?.let { actionSel = it.second; focus = Focus.ACTIONS; if (it.second == 0) playFirst() else toggleLater() }
             seasonHits.firstOrNull { it.first.contains(x, y) }?.let { seasonSel = it.second; epSel = 0; epTop = 0; focus = Focus.SEASONS }
-            epHits.firstOrNull { it.first.contains(x, y) }?.let { epSel = it.second; focus = Focus.EPISODES; playSelected() }
+            epHits.firstOrNull { it.first.contains(x, y) }?.let { epSel = it.second; focus = Focus.EPISODES; episodeRows().getOrNull(it.second)?.let(::play) }
         } else {
             if (voiceAvailable && voiceRect.contains(x, y)) listener?.onArchiveVoice()
-            cardHits.firstOrNull { it.first.contains(x, y) }?.let { sel = it.second; openDetails(hits[it.second]) }
+            chipHits.firstOrNull { it.first.contains(x, y) }?.let { chipSel = it.second; shortcuts.getOrNull(it.second)?.let(::search) }
+            cardHits.firstOrNull { it.first.contains(x, y) }?.let { sel = it.second; shown().getOrNull(it.second)?.let(::openDetails) }
         }
         invalidate()
         performClick()
@@ -393,6 +454,11 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         c.drawText(fit(s, maxW), x, y, tp)
     }
 
+    private fun measure(s: String, size: Float, bold: Boolean): Float {
+        tp.typeface = if (bold) Fonts.bold(context) else Fonts.regular(context); tp.textSize = size
+        return tp.measureText(s)
+    }
+
     private fun fit(s: String, maxW: Float): String {
         if (tp.measureText(s) <= maxW) return s
         val n = tp.breakText(s, true, (maxW - tp.measureText("…")).coerceAtLeast(0f), null)
@@ -420,6 +486,13 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private fun box(c: Canvas, l: Float, t: Float, rr: Float, b: Float, color: Int) {
         fill.style = Paint.Style.FILL; fill.color = color
         r.set(l, t, rr, b); c.drawRect(r, fill)
+    }
+
+    private fun tag(c: Canvas, label: String, x: Float, y: Float, color: Int, alignRight: Boolean) {
+        val lw = measure(label, 13 * u, true) + 12 * u
+        val l = if (alignRight) x - lw else x
+        box(c, l, y, l + lw, y + 22 * u, Color.argb(220, 0, 10, 40))
+        text(c, label, l + 6 * u, y + 16 * u, 13 * u, color, true, lw)
     }
 
     private fun poster(c: Canvas, url: String, l: Float, t: Float, rr: Float, b: Float, dimmed: Boolean) {
@@ -451,11 +524,10 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         box(canvas, 0f, 0f, w, 70 * u, navy)
         box(canvas, 0f, 70 * u, w, 73 * u, yellow)
         text(canvas, "SLAMVISION", pad, 48 * u, 34 * u, yellow, true, w / 3)
-        tp.typeface = Fonts.bold(context); tp.textSize = 34 * u
-        val lx = pad + tp.measureText("SLAMVISION") + 14 * u
-        text(canvas, "SEARCH ARCHIVE.ORG", lx, 47 * u, 22 * u, Color.WHITE, false, w / 3)
+        val lx = pad + measure("SLAMVISION", 34 * u, true) + 14 * u
+        text(canvas, if (savedMode && !detailsOpen) "WATCH LATER" else "SEARCH ARCHIVE.ORG", lx, 47 * u, 22 * u, Color.WHITE, false, w / 3)
         text(canvas, "WATCH ONLY · NOTHING IS ADDED TO A CHANNEL", w - pad, 46 * u, 15 * u, dim, false, w / 2.6f, Paint.Align.RIGHT)
-        cardHits.clear(); seasonHits.clear(); epHits.clear()
+        cardHits.clear(); chipHits.clear(); actionHits.clear(); seasonHits.clear(); epHits.clear()
         if (detailsOpen) drawDetails(canvas, w, h, pad) else drawResults(canvas, w, h, pad)
         drawFooter(canvas, w, h, pad)
     }
@@ -475,32 +547,55 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             text(c, "VOICE SEARCH", voiceRect.centerX(), voiceRect.centerY() + 7 * u, 18 * u, if (focus == Focus.VOICE) navy else Color.WHITE, true, voiceRect.width(), Paint.Align.CENTER)
         }
 
-        val top = 174 * u
+        // starter searches
+        val chipTop = 156 * u; val chipH = 32 * u
+        text(c, "TRY", pad, chipTop + 21 * u, 14 * u, faint, true, 60 * u)
+        var cx = pad + 44 * u
+        shortcuts.forEachIndexed { i, s ->
+            val label = s.uppercase(Locale.US)
+            val cw = measure(label, 15 * u, true) + 24 * u
+            if (cx + cw > w - pad) return@forEachIndexed
+            val on = focus == Focus.CHIPS && i == chipSel
+            val current = !savedMode && query.equals(s, ignoreCase = true)
+            box(c, cx, chipTop, cx + cw, chipTop + chipH, if (on) yellow else if (current) blue else panel)
+            text(c, label, cx + cw / 2, chipTop + 22 * u, 15 * u, if (on) navy else Color.WHITE, true, cw, Paint.Align.CENTER)
+            chipHits.add(RectF(cx, chipTop, cx + cw, chipTop + chipH) to i)
+            cx += cw + 10 * u
+        }
+
+        val list = shown()
+        val top = 220 * u
         val bottom = h - 80 * u
         val title = when {
+            savedMode -> "YOUR WATCH LATER"
             query.isEmpty() -> "SEARCH ALL OF ARCHIVE.ORG"
             else -> "RESULTS FOR “${query.uppercase(Locale.US)}”"
         }
-        val count = if (hits.isNotEmpty()) "${hits.size}${if (more) "+" else ""} FOUND" else ""
-        text(c, title, pad, top + 4 * u, 22 * u, Color.WHITE, true, w - 2 * pad - 160 * u)
-        if (count.isNotEmpty()) text(c, count, w - pad, top + 4 * u, 17 * u, yellow, false, 160 * u, Paint.Align.RIGHT)
-        val gridTop = top + 22 * u
+        val count = when {
+            savedMode && list.isNotEmpty() -> "${list.size} SAVED ON THIS TV"
+            !savedMode && list.isNotEmpty() -> "${list.size}${if (more) "+" else ""} FOUND"
+            else -> ""
+        }
+        text(c, title, pad, top, 22 * u, Color.WHITE, true, w - 2 * pad - 220 * u)
+        if (count.isNotEmpty()) text(c, count, w - pad, top, 17 * u, yellow, false, 220 * u, Paint.Align.RIGHT)
+        val gridTop = top + 16 * u
 
-        if (hits.isEmpty()) {
+        if (list.isEmpty()) {
             val lines = when {
+                savedMode -> listOf("NOTHING SAVED YET", "OPEN ANY SEARCH RESULT AND PICK + WATCH LATER")
                 loading -> listOf("SEARCHING ARCHIVE.ORG…")
                 error != null -> listOf(error!!.uppercase(Locale.US), "PRESS OK ON THE SEARCH BOX, THEN SEARCH, TO TRY AGAIN")
                 query.isNotEmpty() -> listOf("NOTHING FOUND", "TRY A WRESTLER, PROMOTION OR SHOW NAME")
-                else -> listOf("PRESS OK TO TYPE  ·  THE KEYBOARD'S MIC WORKS TOO", "TRY HULK HOGAN, WCW, WRESTLING 1985 OR MEMPHIS")
+                else -> listOf("PRESS OK TO TYPE  ·  THE KEYBOARD'S MIC WORKS TOO", "OR PICK ONE OF THE SEARCHES ABOVE")
             }
-            lines.forEachIndexed { i, l -> text(c, l, pad, gridTop + 60 * u + i * 34 * u, 20 * u, if (i == 0) (if (error != null) red else yellow) else dim, i == 0, w - 2 * pad) }
+            lines.forEachIndexed { i, l -> text(c, l, pad, gridTop + 60 * u + i * 34 * u, 20 * u, if (i == 0) (if (error != null && !savedMode) red else yellow) else dim, i == 0, w - 2 * pad) }
             return
         }
 
-        val gap = 16 * u
+        val gap = 14 * u
         val cardW = (w - 2 * pad - gap * (cols - 1)) / cols
-        val posterH = cardW * 0.6f
-        val cardH = posterH + 68 * u
+        val posterH = cardW * 0.62f
+        val cardH = posterH + 66 * u
         visRows = max(1, ((bottom - gridTop + gap) / (cardH + gap)).toInt())
         val selRow = sel / cols
         if (selRow < topRow) topRow = selRow
@@ -509,44 +604,34 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         for (vr in 0 until visRows) {
             for (cc in 0 until cols) {
                 val i = (topRow + vr) * cols + cc
-                val hit = hits.getOrNull(i) ?: break
+                val hit = list.getOrNull(i) ?: break
                 val x0 = pad + cc * (cardW + gap)
                 val y0 = gridTop + vr * (cardH + gap)
                 val isSel = gridFocused && i == sel
                 cardHits.add(RectF(x0, y0, x0 + cardW, y0 + cardH) to i)
                 box(c, x0, y0, x0 + cardW, y0 + cardH, if (isSel) yellow else panel)
                 val inset = 5 * u
-                poster(c, hit.poster, x0 + inset, y0 + inset, x0 + cardW - inset, y0 + inset + posterH - inset, !hit.playable)
-                if (hit.episodeCount > 1) {
-                    val lbl = "${hit.episodeCount} EPISODES"
-                    tp.typeface = Fonts.bold(context); tp.textSize = 13 * u
-                    val lw = tp.measureText(lbl) + 12 * u
-                    box(c, x0 + inset, y0 + inset, x0 + inset + lw, y0 + inset + 22 * u, Color.argb(220, 0, 10, 40))
-                    text(c, lbl, x0 + inset + 6 * u, y0 + inset + 16 * u, 13 * u, yellow, true, lw)
-                }
-                if (hit.airsOn.isNotEmpty()) {
-                    val lbl = "AIRS ON ${hit.airsOn}"
-                    tp.typeface = Fonts.bold(context); tp.textSize = 13 * u
-                    val lw = tp.measureText(lbl) + 12 * u
-                    val rx = x0 + cardW - inset
-                    box(c, rx - lw, y0 + inset, rx, y0 + inset + 22 * u, Color.argb(220, 0, 10, 40))
-                    text(c, lbl, rx - lw + 6 * u, y0 + inset + 16 * u, 13 * u, cyan, true, lw)
-                }
+                poster(c, hit.poster, x0 + inset, y0 + inset, x0 + cardW - inset, y0 + posterH, !hit.playable)
+                if (hit.episodeCount > 1) tag(c, "${hit.episodeCount} EPS", x0 + inset, y0 + inset, yellow, false)
+                if (hit.airsOn.isNotEmpty()) tag(c, "AIRS ON ${hit.airsOn}", x0 + cardW - inset, y0 + inset, cyan, true)
                 if (!hit.playable) {
-                    val by = y0 + posterH - 30 * u
+                    val by = y0 + posterH - 26 * u
                     box(c, x0 + inset, by, x0 + cardW - inset, y0 + posterH, Color.argb(210, 0, 0, 0))
-                    text(c, "CAN'T PLAY HERE", x0 + cardW / 2, by + 20 * u, 14 * u, dim, true, cardW, Paint.Align.CENTER)
+                    text(c, "CAN'T PLAY HERE", x0 + cardW / 2, by + 18 * u, 13 * u, dim, true, cardW, Paint.Align.CENTER)
+                } else if (!savedMode && isSaved(hit.id)) {
+                    tag(c, "SAVED", x0 + cardW - inset, y0 + posterH - 26 * u, yellow, true)
                 }
                 val tColor = if (isSel) navy else Color.WHITE
-                val lines = wrap(hit.title, cardW - 16 * u, 16 * u, true, 2)
-                lines.forEachIndexed { li, l -> text(c, l, x0 + 8 * u, y0 + posterH + 20 * u + li * 20 * u, 16 * u, tColor, true, cardW - 16 * u) }
+                val lines = wrap(hit.title, cardW - 14 * u, 15 * u, true, 2)
+                lines.forEachIndexed { li, l -> text(c, l, x0 + 7 * u, y0 + posterH + 19 * u + li * 19 * u, 15 * u, tColor, true, cardW - 14 * u) }
                 val meta = listOf(hit.year?.toString() ?: "", mins(hit.durationSec)).filter { it.isNotBlank() }.joinToString("  ·  ")
-                text(c, meta, x0 + 8 * u, y0 + cardH - 10 * u, 13 * u, if (isSel) navy else dim, false, cardW - 16 * u)
+                text(c, meta, x0 + 7 * u, y0 + cardH - 9 * u, 13 * u, if (isSel) navy else dim, false, cardW - 14 * u)
             }
         }
         val lastShownRow = topRow + visRows - 1
         if (topRow > 0) text(c, "▲", w - pad / 2, gridTop + 10 * u, 12 * u, yellow, true, 30 * u, Paint.Align.CENTER)
-        if ((lastShownRow + 1) * cols < hits.size || more) text(c, "▼", w - pad / 2, bottom, 12 * u, yellow, true, 30 * u, Paint.Align.CENTER)
+        if ((lastShownRow + 1) * cols < list.size || (!savedMode && more)) text(c, "▼", w - pad / 2, bottom, 12 * u, yellow, true, 30 * u, Paint.Align.CENTER)
+        if (savedMode) return
         if (loading) text(c, "LOADING MORE…", pad, bottom + 2 * u, 14 * u, dim, true, w / 3)
         else if (error != null) text(c, error!!.uppercase(Locale.US) + "  ·  OK TO TRY AGAIN", pad, bottom + 2 * u, 14 * u, red, true, w - 2 * pad)
         // next page as you get near the end
@@ -556,7 +641,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private fun drawDetails(c: Canvas, w: Float, h: Float, pad: Float) {
         val hit = item?.hit ?: detailHit ?: return
         val pTop = 92 * u
-        val pW = 320 * u; val pH = 240 * u
+        val pW = 280 * u; val pH = 210 * u
         poster(c, hit.poster, pad, pTop, pad + pW, pTop + pH, !hit.playable)
         val tx = pad + pW + 28 * u
         val tw = w - pad - tx
@@ -574,17 +659,33 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             it2 == null -> "READING ARCHIVE.ORG…"
             else -> hit.synopsis.ifBlank { "No description on Archive.org." }
         }
-        wrap(about, tw, 17 * u, false, 5).forEachIndexed { i, l -> text(c, l, tx, y + i * 24 * u, 17 * u, if (it2 == null && itemError != null) red else dim, false, tw) }
+        wrap(about, tw, 17 * u, false, 4).forEachIndexed { i, l -> text(c, l, tx, y + i * 24 * u, 17 * u, if (it2 == null && itemError != null) red else dim, false, tw) }
 
-        val listTop = pTop + pH + 28 * u
+        val actTop = pTop + pH + 22 * u
         val bottom = h - 84 * u
         if (it2 == null) return
         if (!hit.playable) {
-            text(c, "CAN'T PLAY HERE", pad, listTop + 30 * u, 26 * u, dim, true, w - 2 * pad)
-            text(c, "Archive.org has no copy of this one that plays on a TV.", pad, listTop + 62 * u, 17 * u, faint, false, w - 2 * pad)
+            text(c, "CAN'T PLAY HERE", pad, actTop + 30 * u, 26 * u, dim, true, w - 2 * pad)
+            text(c, "Archive.org has no copy of this one that plays on a TV.", pad, actTop + 62 * u, 17 * u, faint, false, w - 2 * pad)
             return
         }
-        val rowH = 44 * u
+        // ▶ PLAY  + WATCH LATER
+        val saved = isSaved(hit.id)
+        val labels = listOf(if (seasons.isEmpty()) "▶  PLAY" else "▶  PLAY ${seasons[seasonSel.coerceIn(0, seasons.lastIndex)].label.let { if (it == "EPISODES") "EPISODE 1" else "$it, EP 1" }}",
+            if (saved) "✓  SAVED · OK REMOVES" else "+  WATCH LATER")
+        var bx = pad
+        labels.forEachIndexed { i, l ->
+            val bw = measure(l, 18 * u, true) + 40 * u
+            val on = focus == Focus.ACTIONS && actionSel == i
+            box(c, bx, actTop, bx + bw, actTop + 46 * u, if (on) yellow else if (i == 1 && saved) blue else panel)
+            text(c, l, bx + bw / 2, actTop + 30 * u, 18 * u, if (on) navy else Color.WHITE, true, bw, Paint.Align.CENTER)
+            actionHits.add(RectF(bx, actTop, bx + bw, actTop + 46 * u) to i)
+            bx += bw + 14 * u
+        }
+        val rows = episodeRows()
+        if (rows.isEmpty()) return
+        val listTop = actTop + 62 * u
+        val rowH = 42 * u
         val visible = max(1, ((bottom - listTop) / rowH).toInt())
         var ex = pad
         if (seasons.size > 1) {
@@ -603,7 +704,6 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             }
             ex = tx
         }
-        val rows = episodeRows()
         if (epSel < epTop) epTop = epSel
         if (epSel >= epTop + visible) epTop = epSel - visible + 1
         val ex1 = w - pad
@@ -613,19 +713,14 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             val ep = rows[i]
             val yy = listTop + vi * rowH
             epHits.add(RectF(ex, yy, ex1, yy + rowH - 4 * u) to i)
-            val isSel = i == epSel
-            if (isSel) box(c, ex, yy, ex1, yy + rowH - 4 * u, if (focus == Focus.EPISODES) yellow else blue)
-            val on = isSel && focus == Focus.EPISODES
-            if (ep == null) {
-                text(c, "▶  PLAY", ex + 14 * u, yy + rowH * 0.64f, 20 * u, if (on) navy else Color.WHITE, true, ex1 - ex)
-            } else {
-                val num = ep.episode?.let { "E$it" } ?: "${i + 1}"
-                val m = mins(ep.durationSec)
-                val mw = if (m.isEmpty()) 0f else 90 * u
-                text(c, num, ex + 14 * u, yy + rowH * 0.62f, 16 * u, if (on) navy else yellow, true, 60 * u)
-                text(c, ep.title, ex + 74 * u, yy + rowH * 0.62f, 17 * u, if (on) navy else Color.WHITE, isSel, ex1 - ex - 90 * u - mw)
-                if (m.isNotEmpty()) text(c, m, ex1 - 14 * u, yy + rowH * 0.62f, 14 * u, if (on) navy else dim, false, mw, Paint.Align.RIGHT)
-            }
+            val isSel = i == epSel && focus == Focus.EPISODES
+            if (isSel) box(c, ex, yy, ex1, yy + rowH - 4 * u, yellow)
+            val num = ep.episode?.let { "E$it" } ?: "${i + 1}"
+            val m = mins(ep.durationSec)
+            val mw = if (m.isEmpty()) 0f else 90 * u
+            text(c, num, ex + 14 * u, yy + rowH * 0.62f, 16 * u, if (isSel) navy else yellow, true, 60 * u)
+            text(c, ep.title, ex + 74 * u, yy + rowH * 0.62f, 17 * u, if (isSel) navy else Color.WHITE, isSel, ex1 - ex - 90 * u - mw)
+            if (m.isNotEmpty()) text(c, m, ex1 - 14 * u, yy + rowH * 0.62f, 14 * u, if (isSel) navy else dim, false, mw, Paint.Align.RIGHT)
         }
         if (epTop + visible < rows.size) text(c, "▼", ex1 - 8 * u, bottom + 12 * u, 12 * u, yellow, true, 30 * u, Paint.Align.CENTER)
     }
@@ -634,13 +729,16 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         val y0 = h - 64 * u
         box(c, 0f, y0, w, h, navy)
         box(c, 0f, y0, w, y0 + 2 * u, blue)
+        val playable = item?.hit?.playable == true
         val hint = when {
-            detailsOpen && item?.hit?.playable == true && seasons.size > 1 -> "▲▼ CHOOSE  ·  ◀ ▶ SEASONS / EPISODES  ·  OK PLAY  ·  BACK RESULTS"
-            detailsOpen && item?.hit?.playable == true -> "▲▼ CHOOSE  ·  OK PLAY  ·  BACK RESULTS"
+            detailsOpen && playable && focus == Focus.ACTIONS -> "◀ ▶ CHOOSE  ·  OK  ·  ${if (episodeRows().isNotEmpty()) "▼ EPISODES  ·  " else ""}BACK ${if (savedMode) "WATCH LATER" else "RESULTS"}"
+            detailsOpen && playable && seasons.size > 1 -> "▲▼ CHOOSE  ·  ◀ ▶ SEASONS / EPISODES  ·  OK PLAY  ·  BACK RESULTS"
+            detailsOpen && playable -> "▲▼ CHOOSE  ·  OK PLAY  ·  BACK RESULTS"
             detailsOpen -> "BACK RESULTS"
-            focus == Focus.INPUT -> "OK TYPE (OR TAP THE MIC)  ·  ▼ RESULTS  ·  BACK ON DEMAND"
+            focus == Focus.INPUT -> "OK TYPE (OR TAP THE MIC)  ·  ▼ STARTER SEARCHES  ·  BACK ON DEMAND"
             focus == Focus.VOICE -> "OK SAY IT  ·  ◀ TYPE  ·  BACK ON DEMAND"
-            else -> "OK OPEN  ·  ▲ NEW SEARCH  ·  CH+/− PAGE  ·  BACK ON DEMAND"
+            focus == Focus.CHIPS -> "◀ ▶ CHOOSE  ·  OK SEARCH IT  ·  ▲ TYPE  ·  ▼ RESULTS  ·  BACK ON DEMAND"
+            else -> "OK OPEN  ·  ▲ STARTER SEARCHES  ·  CH+/− PAGE  ·  BACK ON DEMAND"
         }
         text(c, hint, w - pad, y0 + 40 * u, 16 * u, cyan, false, w - 2 * pad, Paint.Align.RIGHT)
     }

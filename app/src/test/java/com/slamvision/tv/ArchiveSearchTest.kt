@@ -90,6 +90,8 @@ class ArchiveSearchTest {
         return v to rec
     }
 
+    private fun key(v: ArchiveSearchView, vararg codes: Int) { codes.forEach { v.handleKey(it, down(it)); idle() } }
+
     @Test fun searchOpenPlayAndBack() {
         val (v, rec) = bind()
         assertEquals("INPUT", v.debugFocus())
@@ -101,12 +103,14 @@ class ArchiveSearchTest {
         assertEquals("GRID", v.debugFocus())
         shot(v, "archive-results.png")
 
-        // a series: OK opens details, OK plays the first episode
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        // a series: OK opens details on ▶ PLAY; ▼ goes to the episodes; OK plays one
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(v.debugDetailsOpen())
+        assertEquals("ACTIONS", v.debugFocus())
         shot(v, "archive-details-series.png")
-        v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN))
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("EPISODES", v.debugFocus())
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
         val (item, ep) = rec.played.single()
         assertNotNull("a series plays an episode", ep)
         assertEquals(item.episodes[1].videoUrl, ep!!.videoUrl)
@@ -114,52 +118,115 @@ class ArchiveSearchTest {
         assertTrue(tape.playable)
         assertEquals("", tape.channelId)
         assertEquals("", tape.identifier) // never offered as a wrong-channel report
+        // ▲ from the first episode is back on ▶ PLAY, which plays episode 1
+        key(v, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("ACTIONS", v.debugFocus())
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(item.episodes[0].videoUrl, rec.played.last().second!!.videoUrl)
 
         // BACK steps back one screen at a time: details -> results -> On Demand
-        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        key(v, KeyEvent.KEYCODE_BACK)
         assertFalse(v.debugDetailsOpen())
         assertEquals("GRID", v.debugFocus())
-        // a single video: one PLAY row
-        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        // a single video: ▶ PLAY plays it as itself
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
         shot(v, "archive-details-single.png")
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN) // nothing below a single video
+        assertEquals("ACTIONS", v.debugFocus())
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
         assertNull("a single video plays as itself", rec.played.last().second)
         assertTrue(rec.played.last().first.videoUrl.endsWith(".mp4"))
-        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        key(v, KeyEvent.KEYCODE_BACK)
 
         // can't play here: no PLAY, OK does nothing
-        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
         shot(v, "archive-cant-play.png")
         val before = rec.played.size
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals(before, rec.played.size)
-        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        key(v, KeyEvent.KEYCODE_BACK)
 
         // seasons: season 1 first, then 2, then the unnumbered ones; LEFT/RIGHT between the lists
-        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals(listOf("SEASON 1", "SEASON 2", "EPISODES"), v.debugSeasons().map { it.label })
         assertEquals(listOf(1, 2, 3), v.debugSeasons()[0].episodes.map { it.episode })
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals("SEASONS", v.debugFocus())
-        v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN))
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN)
         shot(v, "archive-details-seasons.png")
-        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals(2, rec.played.last().second!!.season)
         assertEquals(1, rec.played.last().second!!.episode)
-        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        key(v, KeyEvent.KEYCODE_BACK)
 
         // more results load near the end of the grid
-        repeat(6) { v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN)); shot(v, "archive-more.png") }
+        repeat(6) { key(v, KeyEvent.KEYCODE_DPAD_DOWN); shot(v, "archive-more.png") }
         assertTrue("page 2 appended", v.debugHits() > firstPage)
 
-        // UP from the top row returns to the search box, BACK leaves to On Demand
-        repeat(10) { v.handleKey(KeyEvent.KEYCODE_DPAD_UP, down(KeyEvent.KEYCODE_DPAD_UP)) }
+        // UP from the top row reaches the starter searches, then the search box; BACK leaves to On Demand
+        repeat(10) { key(v, KeyEvent.KEYCODE_DPAD_UP) }
         assertEquals("INPUT", v.debugFocus())
-        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        key(v, KeyEvent.KEYCODE_BACK)
         assertEquals(1, rec.closed)
+    }
+
+    @Test fun starterSearchesRunWithOnePress() {
+        val (v, _) = bind()
+        val asked = ArrayList<String>()
+        val inner = v.searchFn
+        v.searchFn = { q, p -> asked.add(q); inner(q, p) }
+        v.shortcuts = listOf("WCW Nitro", "1985 wrestling", "Hulk Hogan", "Memphis wrestling", "ECW")
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("CHIPS", v.debugFocus())
+        shot(v, "archive-shortcuts.png")
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("WCW Nitro", asked.last())
+        assertEquals("WCW Nitro", v.debugQuery())
+        // still there above the results: ▲ from the grid, ▶ to the next one, OK
+        key(v, KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("CHIPS", v.debugFocus())
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("1985 wrestling", asked.last())
+        shot(v, "archive-shortcut-results.png")
+    }
+
+    @Test fun watchLaterSaveOpenRemove() {
+        val prefs = ctx.getSharedPreferences("wl-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = ArchiveWatchLater(prefs)
+        val (v, rec) = bind()
+        v.watchLater = store
+        v.search("hulk hogan"); idle()
+        // + WATCH LATER on the details screen
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(1, store.count())
+        shot(v, "archive-details-saved.png")
+        key(v, KeyEvent.KEYCODE_BACK)
+        shot(v, "archive-results-saved-tag.png")
+        // it survives a restart (stored on the TV)
+        val again = ArchiveWatchLater(prefs)
+        assertTrue(again.has(store.all()[0].id))
+        // On Demand › WATCH LATER opens the saved grid; OK opens it, ▶ PLAY plays
+        v.show(savedList = true); idle()
+        assertTrue(v.debugSavedMode())
+        assertEquals(1, v.debugHits())
+        assertEquals("GRID", v.debugFocus())
+        shot(v, "archive-watch-later.png")
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(store.all()[0].id, rec.played.last().first.hit.id)
+        // remove it from the details screen: the list empties when you go back
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BACK)
+        assertEquals(0, store.count())
+        assertEquals(0, v.debugHits())
+        shot(v, "archive-watch-later-empty.png")
+        // a starter search from the saved screen goes back to searching
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertFalse(v.debugSavedMode())
+        assertTrue(v.debugHits() > 0)
+        // keeps at most 50
+        repeat(60) { i -> store.toggle(ArchiveHit("id$i", "T$i", null, "", 0.0, "", true, 0, "")) }
+        assertEquals(ArchiveWatchLater.MAX, store.count())
+        assertEquals("id59", store.all()[0].id)
     }
 
     @Test fun archiveNotAnsweringIsFriendly() {
@@ -220,6 +287,8 @@ class ArchiveSearchTest {
         assertTrue(page.results.all { it.poster.startsWith("https://archive.org/services/img/") })
         assertTrue(page.results.any { it.airsOn.startsWith("CH ") })
         assertEquals("CH 126", ArchiveApi.airsTag("CH 126 New Japan Pro-Wrestling"))
+        assertEquals(listOf("WCW Nitro", "ECW"), ArchiveApi.parseShortcuts("""{"shortcuts":["WCW Nitro"," ","ECW"]}"""))
+        assertEquals(15, Api.parseUpdate(javaClass.classLoader!!.getResource("slamvision-version.json")!!.readText()).versionCode)
         assertEquals("", ArchiveApi.airsTag(""))
         val series = ArchiveApi.parseItem(res("archive_item_series.json"))
         assertEquals(18, series.episodes.size)
