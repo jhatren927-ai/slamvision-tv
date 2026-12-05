@@ -9,7 +9,10 @@ https://github.com/jhatren927-ai/slamvision-tv/releases/latest/download/SlamVisi
 If you see "App not installed", uninstall the old SlamVision once (Settings › Applications › SlamVision › Uninstall),
 then install again from the link above. After that, updates install over the top as usual.
 
-## What's new in 1.7.1
+## What's new in 1.7.2
+- **Typing fix**: Search Archive.org now has SlamVision's own on-screen keyboard (like On Demand's search), so typing works on every remote, including Fire TV Cube. Pick SEARCH (or press play/pause) to search; results also appear after a short pause.
+
+## 1.7.1
 - **Watch later**: save any Archive.org search result (+ WATCH LATER on its screen); On Demand › WATCH LATER lists them.
 - **Starter searches** (WCW Nitro, 1985 wrestling, Hulk Hogan, Memphis wrestling, ECW) on every Search Archive.org screen.
 - **Update notice**: the app tells you when a newer SlamVision is out.

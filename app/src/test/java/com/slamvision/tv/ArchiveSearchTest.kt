@@ -94,7 +94,7 @@ class ArchiveSearchTest {
 
     @Test fun searchOpenPlayAndBack() {
         val (v, rec) = bind()
-        assertEquals("INPUT", v.debugFocus())
+        assertEquals("opens on the on-screen keyboard", "KEYS", v.debugFocus())
         shot(v, "archive-start.png")
         v.search("hulk hogan")
         idle()
@@ -163,9 +163,11 @@ class ArchiveSearchTest {
         repeat(6) { key(v, KeyEvent.KEYCODE_DPAD_DOWN); shot(v, "archive-more.png") }
         assertTrue("page 2 appended", v.debugHits() > firstPage)
 
-        // UP from the top row reaches the starter searches, then the search box; BACK leaves to On Demand
+        // UP from the top row reaches the starter searches, LEFT the keyboard; BACK leaves to On Demand
         repeat(10) { key(v, KeyEvent.KEYCODE_DPAD_UP) }
-        assertEquals("INPUT", v.debugFocus())
+        assertEquals("CHIPS", v.debugFocus())
+        repeat(6) { key(v, KeyEvent.KEYCODE_DPAD_LEFT) }
+        assertEquals("KEYS", v.debugFocus())
         key(v, KeyEvent.KEYCODE_BACK)
         assertEquals(1, rec.closed)
     }
@@ -176,7 +178,7 @@ class ArchiveSearchTest {
         val inner = v.searchFn
         v.searchFn = { q, p -> asked.add(q); inner(q, p) }
         v.shortcuts = listOf("WCW Nitro", "1985 wrestling", "Hulk Hogan", "Memphis wrestling", "ECW")
-        key(v, KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(6) { key(v, KeyEvent.KEYCODE_DPAD_RIGHT) } // off the right edge of the keyboard
         assertEquals("CHIPS", v.debugFocus())
         shot(v, "archive-shortcuts.png")
         key(v, KeyEvent.KEYCODE_DPAD_CENTER)
@@ -220,6 +222,8 @@ class ArchiveSearchTest {
         assertEquals(0, v.debugHits())
         shot(v, "archive-watch-later-empty.png")
         // a starter search from the saved screen goes back to searching
+        assertEquals("KEYS", v.debugFocus())
+        repeat(6) { key(v, KeyEvent.KEYCODE_DPAD_RIGHT) }
         key(v, KeyEvent.KEYCODE_DPAD_CENTER)
         assertFalse(v.debugSavedMode())
         assertTrue(v.debugHits() > 0)
@@ -235,21 +239,50 @@ class ArchiveSearchTest {
         v.search("wcw")
         idle()
         assertEquals(ArchiveApi.NOT_ANSWERING, v.debugError())
-        assertEquals("INPUT", v.debugFocus())
+        assertEquals("KEYS", v.debugFocus())
         shot(v, "archive-error.png")
     }
 
-    @Test fun voiceButtonAndOkOnSearchBox() {
+    /** Fire TV Cube report: "it won't even let him type". Typing must never need the TV's own keyboard. */
+    @Test fun typeWithTheOnScreenKeyboard() {
         val (v, rec) = bind()
-        // RIGHT at the end of the (empty) box reaches VOICE SEARCH
-        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
-        assertEquals("VOICE", v.debugFocus())
-        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        val asked = ArrayList<String>()
+        val inner = v.searchFn
+        v.searchFn = { q, p -> asked.add(q); inner(q, p) }
+        assertEquals("KEYS", v.debugFocus())
+        // E (row 0, col 4), C (row 0, col 2), W (row 3, col 4)
+        key(v, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
+        key(v, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_CENTER)
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("ecw", v.debugTyped())
+        shot(v, "archive-typing.png")
+        // DEL (row 6, middle) then W again
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("ec", v.debugTyped())
+        key(v, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("ecw", v.debugTyped())
+        assertTrue("nothing searched while typing quickly", asked.isEmpty())
+        // SEARCH (row 7) runs it and moves to the results
+        repeat(4) { key(v, KeyEvent.KEYCODE_DPAD_DOWN) }
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("ecw"), asked)
+        assertEquals("GRID", v.debugFocus())
+        assertTrue(v.debugHits() > 0)
+        shot(v, "archive-typed-results.png")
+        // VOICE SEARCH is the last row when the TV has it
+        key(v, KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("KEYS", v.debugFocus())
+        key(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals(1, rec.voice)
-        v.handleKey(KeyEvent.KEYCODE_DPAD_LEFT, down(KeyEvent.KEYCODE_DPAD_LEFT))
-        assertEquals("INPUT", v.debugFocus())
-        // letters go to the system text box (not swallowed)
-        assertFalse(v.handleKey(KeyEvent.KEYCODE_W, down(KeyEvent.KEYCODE_W)))
+        // a pause in typing searches by itself and stays on the keyboard
+        repeat(10) { key(v, KeyEvent.KEYCODE_DPAD_UP) }
+        key(v, KeyEvent.KEYCODE_DPAD_CENTER) // "ecwa"
+        idle(1_300)
+        assertEquals("ecwa", asked.last())
+        assertEquals("KEYS", v.debugFocus())
+        // play/pause on the keyboard is a shortcut for SEARCH
+        key(v, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        assertEquals("GRID", v.debugFocus())
     }
 
     private class MenuRec : ExitMenuView.Listener {
@@ -288,7 +321,7 @@ class ArchiveSearchTest {
         assertTrue(page.results.any { it.airsOn.startsWith("CH ") })
         assertEquals("CH 126", ArchiveApi.airsTag("CH 126 New Japan Pro-Wrestling"))
         assertEquals(listOf("WCW Nitro", "ECW"), ArchiveApi.parseShortcuts("""{"shortcuts":["WCW Nitro"," ","ECW"]}"""))
-        assertEquals(15, Api.parseUpdate(javaClass.classLoader!!.getResource("slamvision-version.json")!!.readText()).versionCode)
+        assertEquals(16, Api.parseUpdate(javaClass.classLoader!!.getResource("slamvision-version.json")!!.readText()).versionCode)
         assertEquals("", ArchiveApi.airsTag(""))
         val series = ArchiveApi.parseItem(res("archive_item_series.json"))
         assertEquals(18, series.episodes.size)

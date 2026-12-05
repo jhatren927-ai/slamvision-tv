@@ -1,7 +1,7 @@
 {
-  "versionCode": 15,
-  "versionName": "1.7.1",
-  "message": "New: Search Archive.org, a Watch later list and starter searches in On Demand.",
+  "versionCode": 16,
+  "versionName": "1.7.2",
+  "message": "Fix: Search Archive.org now has its own on-screen keyboard, so typing works on every remote (including Fire TV Cube).",
   "downloaderCode": "3059600",
   "url": "https://github.com/jhatren927-ai/slamvision-tv/releases/latest/download/SlamVision.apk",
   "roku": {

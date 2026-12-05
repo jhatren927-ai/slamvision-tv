@@ -9,15 +9,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.text.TextPaint
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.FrameLayout
 import java.util.Locale
 import java.util.concurrent.Executor
@@ -26,7 +20,8 @@ import kotlin.math.min
 
 /**
  * Search Archive.org & Watch, built for a TV remote. Watch only: nothing here adds or changes a channel.
- *   results  — search box (system keyboard, its mic works) + VOICE SEARCH, starter searches, then a poster grid
+ *   results  — SlamVision's own on-screen keyboard (works with every remote; no system keyboard needed),
+ *              VOICE SEARCH where the TV has it, starter searches, then a poster grid
  *   saved    — the same grid showing this TV's Watch later list (On Demand › WATCH LATER)
  *   details  — poster, year, length, about; ▶ PLAY and + WATCH LATER; seasons and episodes for a series
  * BACK steps back one screen: details -> results -> On Demand.
@@ -40,7 +35,20 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         fun onArchiveVoice()
     }
 
-    private enum class Focus { INPUT, VOICE, CHIPS, GRID, ACTIONS, SEASONS, EPISODES, NONE }
+    private enum class Focus { KEYS, CHIPS, GRID, ACTIONS, SEASONS, EPISODES, NONE }
+
+    private class Key(val label: String, val span: Int)
+
+    private companion object {
+        const val SPACE = "SPACE"
+        const val DEL = "DEL"
+        const val CLEAR = "CLEAR"
+        const val GO = "SEARCH"
+        const val VOICE = "VOICE SEARCH"
+        const val MAX_TYPED = 60
+        /** Results by themselves after a short pause in typing (3+ letters). */
+        const val TYPING_PAUSE_MS = 1_200L
+    }
 
     var listener: Listener? = null
     /** Site calls; swapped for saved data in tests. They run on [io]. */
@@ -51,11 +59,19 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     var shortcuts: List<String> = ArchiveApi.DEFAULT_SHORTCUTS
         set(v) { field = v.ifEmpty { ArchiveApi.DEFAULT_SHORTCUTS }; chipSel = chipSel.coerceIn(0, field.lastIndex); invalidate() }
     var voiceAvailable = false
-        set(v) { field = v; requestLayout(); invalidate() }
+        set(v) { field = v; invalidate() }
 
     private val main = Handler(Looper.getMainLooper())
     private val posters = PosterCache(io) { invalidate() }
-    private val input = EditText(context)
+
+    // the on-screen keyboard: A–Z, 0–9 six wide, then SPACE / DEL / CLEAR, SEARCH, and VOICE SEARCH if the TV has it
+    private val letters: List<List<Key>> = (('A'..'Z').map { it.toString() } + (1..9).map { it.toString() } + "0")
+        .chunked(6).map { row -> row.map { Key(it, 1) } } + listOf(listOf(Key(SPACE, 2), Key(DEL, 2), Key(CLEAR, 2)), listOf(Key(GO, 6)))
+    private fun kbRows(): List<List<Key>> = if (voiceAvailable) letters + listOf(listOf(Key(VOICE, 6))) else letters
+    private var typed = ""
+    private var kbRow = 0
+    private var kbCol = 0
+    private val typingRunnable = Runnable { if (typed.trim().length >= 3 && typed.trim() != query) submit(toResults = false) }
 
     // search results
     private var query = ""
@@ -84,7 +100,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private var actionSel = 0 // 0 PLAY, 1 WATCH LATER
     private var itemToken = 0
 
-    private var focus = Focus.INPUT
+    private var focus = Focus.KEYS
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -101,38 +117,21 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private val cyan = Color.rgb(143, 211, 255)
     private val red = Color.rgb(239, 68, 68)
     private var u = 1f
-    private val cols = 6
+    private val cols = 4
     private var visRows = 2
 
     // touch hit areas, refreshed every frame
     private val cardHits = ArrayList<Pair<RectF, Int>>()
+    private val keyHits = ArrayList<Triple<RectF, Int, Int>>()
     private val chipHits = ArrayList<Pair<RectF, Int>>()
     private val actionHits = ArrayList<Pair<RectF, Int>>()
     private val seasonHits = ArrayList<Pair<RectF, Int>>()
     private val epHits = ArrayList<Pair<RectF, Int>>()
-    private var voiceRect = RectF()
 
     init {
         setWillNotDraw(false)
         isFocusable = true
         isFocusableInTouchMode = true
-        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
-        input.setSingleLine(true)
-        input.inputType = InputType.TYPE_CLASS_TEXT
-        input.imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        input.hint = "Type a wrestler, show or promotion…"
-        input.setTextColor(Color.WHITE)
-        input.setHintTextColor(faint)
-        input.setBackgroundColor(Color.BLACK)
-        input.typeface = Fonts.bold(context)
-        input.gravity = Gravity.CENTER_VERTICAL
-        input.setOnEditorActionListener { _, actionId, ev ->
-            val enter = ev != null && ev.keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO || enter) {
-                submit(); true
-            } else false
-        }
-        addView(input, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     private fun shown(): List<ArchiveHit> = if (savedMode) saved else hits
@@ -146,14 +145,12 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             savedMode = savedList
             if (savedList) saved = watchLater?.all().orEmpty()
             detailsOpen = false
-            input.visibility = VISIBLE
             sel = 0; topRow = 0
         }
         when {
             detailsOpen -> focusDetails()
             shown().isNotEmpty() -> setFocus(Focus.GRID)
-            savedMode -> setFocus(Focus.CHIPS)
-            else -> setFocus(Focus.INPUT)
+            else -> setFocus(Focus.KEYS)
         }
         invalidate()
     }
@@ -165,6 +162,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     internal fun debugSeasons() = seasons
     internal fun debugSavedMode() = savedMode
     internal fun debugQuery() = query
+    internal fun debugTyped() = typed
 
     /** Back from a video: the details screen it was started from. */
     fun showDetails() {
@@ -175,15 +173,15 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
 
     /** Voice result, a starter search (or a test): search for it straight away. */
     fun search(q: String) {
-        input.setText(q)
-        input.setSelection(input.text.length)
+        typed = q.trim().take(MAX_TYPED)
         submit()
     }
 
-    private fun submit() {
-        val q = input.text.toString().trim()
+    /** Runs the typed search. [toResults] = move to the results (SEARCH key, a starter search, voice); a pause in typing stays on the keyboard. */
+    private fun submit(toResults: Boolean = true) {
+        main.removeCallbacks(typingRunnable)
+        val q = typed.trim()
         if (q.isEmpty()) return
-        hideKeyboard()
         savedMode = false
         query = q
         hits = emptyList()
@@ -193,10 +191,9 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         sel = 0
         topRow = 0
         detailsOpen = false
-        input.visibility = VISIBLE
         loading = false
         loadPage(1)
-        setFocus(Focus.GRID)
+        if (toResults) setFocus(Focus.GRID)
         invalidate()
     }
 
@@ -217,7 +214,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
                     more = pg.more && pg.results.isNotEmpty()
                     error = null
                 }.onFailure { error = it.message ?: ArchiveApi.NOT_ANSWERING }
-                if (!savedMode && focus == Focus.GRID && hits.isEmpty()) setFocus(Focus.INPUT)
+                if (!savedMode && focus == Focus.GRID && hits.isEmpty()) setFocus(Focus.KEYS)
                 invalidate()
             }
         }
@@ -225,7 +222,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
 
     private fun openDetails(h: ArchiveHit) {
         detailsOpen = true
-        input.visibility = INVISIBLE
+        main.removeCallbacks(typingRunnable)
         detailHit = h
         item = null
         itemError = null
@@ -257,34 +254,39 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private fun closeDetails() {
         detailsOpen = false
         itemToken++
-        input.visibility = VISIBLE
         if (savedMode) {
             // something may have been removed from the list
             saved = watchLater?.all().orEmpty()
             sel = sel.coerceIn(0, max(0, saved.lastIndex))
         }
-        setFocus(when {
-            shown().isNotEmpty() -> Focus.GRID
-            savedMode -> Focus.CHIPS
-            else -> Focus.INPUT
-        })
+        setFocus(if (shown().isNotEmpty()) Focus.GRID else Focus.KEYS)
         invalidate()
     }
 
     private fun setFocus(f: Focus) {
         focus = f
-        if (f == Focus.INPUT) input.requestFocus()
-        else { hideKeyboard(); requestFocus() }
+        requestFocus()
         invalidate()
     }
 
-    private fun hideKeyboard() {
-        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.hideSoftInputFromWindow(input.windowToken, 0)
+    private fun typeKey(label: String) {
+        when (label) {
+            GO -> { submit(); return }
+            VOICE -> { listener?.onArchiveVoice(); return }
+            SPACE -> if (typed.isNotEmpty() && !typed.endsWith(" ")) typed += " "
+            DEL -> typed = typed.dropLast(1)
+            CLEAR -> typed = ""
+            else -> typed = (typed + label.lowercase(Locale.US)).take(MAX_TYPED)
+        }
+        main.removeCallbacks(typingRunnable)
+        if (typed.trim().length >= 3) main.postDelayed(typingRunnable, TYPING_PAUSE_MS)
+        invalidate()
     }
 
-    private fun showKeyboard() {
-        input.requestFocus()
-        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+    /** Letters, digits and space from a keyboard or a remote with letters. */
+    private fun typedChar(event: KeyEvent): Char? {
+        val ch = event.unicodeChar.takeIf { it > 0 }?.toChar() ?: return null
+        return ch.takeIf { it.isLetterOrDigit() || it == ' ' || it == '-' || it == '\'' || it == '&' }
     }
 
     /** The picked season's episodes; empty for a single video (it plays from ▶ PLAY). */
@@ -314,37 +316,30 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     private fun isOk(k: Int) = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A
     private fun isBack(k: Int) = k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE || k == KeyEvent.KEYCODE_BUTTON_B
 
-    /** Key down from the activity. false = let the focused search box have it (typing, OK opens the keyboard). */
+    /** Key down from the activity. */
     fun handleKey(k: Int, event: KeyEvent): Boolean {
         val first = event.repeatCount == 0
         if (detailsOpen) { detailsKey(k, first); invalidate(); return true }
+        // a keyboard (or a remote with letters) types straight into the search
+        typedChar(event)?.let { ch ->
+            if (k != KeyEvent.KEYCODE_DPAD_CENTER && k != KeyEvent.KEYCODE_ENTER) {
+                if (focus != Focus.KEYS) setFocus(Focus.KEYS)
+                typeKey(if (ch == ' ') SPACE else ch.toString())
+                return true
+            }
+        }
+        if (k == KeyEvent.KEYCODE_DEL) { typeKey(DEL); return true }
+        if (k == KeyEvent.KEYCODE_ENTER && focus == Focus.KEYS) { submit(); return true }
+        if ((k == KeyEvent.KEYCODE_SEARCH || k == KeyEvent.KEYCODE_VOICE_ASSIST) && first && voiceAvailable) { listener?.onArchiveVoice(); return true }
         when (focus) {
-            Focus.INPUT -> when {
-                k == KeyEvent.KEYCODE_DPAD_DOWN -> setFocus(Focus.CHIPS)
-                k == KeyEvent.KEYCODE_DPAD_UP -> Unit
-                k == KeyEvent.KEYCODE_DPAD_RIGHT && input.selectionEnd.let { it < 0 || it >= input.text.length } && voiceAvailable -> setFocus(Focus.VOICE)
-                isBack(k) -> if (first) { hideKeyboard(); listener?.onArchiveClose() }
-                k == KeyEvent.KEYCODE_SEARCH || k == KeyEvent.KEYCODE_VOICE_ASSIST -> if (first && voiceAvailable) listener?.onArchiveVoice()
-                k == KeyEvent.KEYCODE_MENU -> if (first) submit()
-                isOk(k) && k != KeyEvent.KEYCODE_ENTER -> if (first) showKeyboard()
-                else -> return false
-            }
-            Focus.VOICE -> when {
-                k == KeyEvent.KEYCODE_DPAD_LEFT -> setFocus(Focus.INPUT)
-                k == KeyEvent.KEYCODE_DPAD_DOWN -> setFocus(Focus.CHIPS)
-                isOk(k) -> if (first) listener?.onArchiveVoice()
-                isBack(k) -> if (first) listener?.onArchiveClose()
-                k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
-                else -> return false
-            }
+            Focus.KEYS -> keysKey(k, first)
             Focus.CHIPS -> when {
-                k == KeyEvent.KEYCODE_DPAD_LEFT -> chipSel = max(0, chipSel - 1)
+                k == KeyEvent.KEYCODE_DPAD_LEFT -> if (chipSel > 0) chipSel-- else setFocus(Focus.KEYS)
                 k == KeyEvent.KEYCODE_DPAD_RIGHT -> chipSel = min(shortcuts.lastIndex, chipSel + 1)
-                k == KeyEvent.KEYCODE_DPAD_UP -> setFocus(Focus.INPUT)
                 k == KeyEvent.KEYCODE_DPAD_DOWN -> if (shown().isNotEmpty()) setFocus(Focus.GRID)
                 isOk(k) -> if (first) shortcuts.getOrNull(chipSel)?.let { search(it) }
                 isBack(k) -> if (first) listener?.onArchiveClose()
-                k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.INPUT)
+                k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.KEYS)
             }
             else -> gridKey(k, first)
         }
@@ -352,11 +347,37 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         return true
     }
 
+    private fun keysKey(k: Int, first: Boolean) {
+        val kb = kbRows()
+        kbRow = kbRow.coerceIn(0, kb.lastIndex)
+        val row = kb[kbRow]
+        fun startCol(r: List<Key>, idx: Int) = r.take(idx).sumOf { it.span }
+        fun keyAt(r: List<Key>, col: Int): Int {
+            var c = 0
+            r.forEachIndexed { i, key -> if (col < c + key.span) return i; c += key.span }
+            return r.lastIndex
+        }
+        val idx = kbCol.coerceIn(0, row.lastIndex)
+        when {
+            k == KeyEvent.KEYCODE_DPAD_LEFT -> if (idx > 0) kbCol = idx - 1
+            k == KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx < row.lastIndex) kbCol = idx + 1 else setFocus(if (shown().isNotEmpty()) Focus.GRID else Focus.CHIPS)
+            k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                val nr = kbRow + if (k == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                if (nr in kb.indices) { val col = startCol(row, idx); kbRow = nr; kbCol = keyAt(kb[nr], col) }
+            }
+            isOk(k) -> typeKey(row[idx].label)
+            k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || k == KeyEvent.KEYCODE_MEDIA_PLAY -> if (first) submit()
+            k == KeyEvent.KEYCODE_MEDIA_REWIND -> typeKey(DEL)
+            k == KeyEvent.KEYCODE_MENU -> if (first) submit()
+            isBack(k) -> if (first) listener?.onArchiveClose()
+        }
+    }
+
     private fun gridKey(k: Int, first: Boolean) {
         val list = shown()
         val n = list.size
         when {
-            k == KeyEvent.KEYCODE_DPAD_LEFT -> if (sel % cols > 0) sel--
+            k == KeyEvent.KEYCODE_DPAD_LEFT -> if (sel % cols > 0) sel-- else setFocus(Focus.KEYS)
             k == KeyEvent.KEYCODE_DPAD_RIGHT -> if (sel % cols < cols - 1 && sel + 1 < n) sel++
             k == KeyEvent.KEYCODE_DPAD_UP -> if (sel >= cols) sel -= cols else setFocus(Focus.CHIPS)
             k == KeyEvent.KEYCODE_DPAD_DOWN -> if (sel + cols < n) sel += cols else if (sel / cols < (n - 1) / cols) sel = n - 1
@@ -365,7 +386,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             isOk(k) || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (first) list.getOrNull(sel)?.let { openDetails(it) } ?: run {
                 if (!savedMode && error != null && !loading) { error = null; loadPage(page + 1) }
             }
-            k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.INPUT)
+            k == KeyEvent.KEYCODE_MENU -> if (first) setFocus(Focus.KEYS)
             isBack(k) -> if (first) listener?.onArchiveClose()
         }
     }
@@ -374,7 +395,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         val rows = episodeRows()
         when {
             isBack(k) -> if (first) closeDetails()
-            k == KeyEvent.KEYCODE_MENU -> if (first) { closeDetails(); setFocus(Focus.INPUT) }
+            k == KeyEvent.KEYCODE_MENU -> if (first) { closeDetails(); setFocus(Focus.KEYS) }
             focus == Focus.ACTIONS -> when {
                 k == KeyEvent.KEYCODE_DPAD_LEFT -> actionSel = 0
                 k == KeyEvent.KEYCODE_DPAD_RIGHT -> actionSel = 1
@@ -411,7 +432,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             seasonHits.firstOrNull { it.first.contains(x, y) }?.let { seasonSel = it.second; epSel = 0; epTop = 0; focus = Focus.SEASONS }
             epHits.firstOrNull { it.first.contains(x, y) }?.let { epSel = it.second; focus = Focus.EPISODES; episodeRows().getOrNull(it.second)?.let(::play) }
         } else {
-            if (voiceAvailable && voiceRect.contains(x, y)) listener?.onArchiveVoice()
+            keyHits.firstOrNull { it.first.contains(x, y) }?.let { (_, ri, ci) -> kbRow = ri; kbCol = ci; focus = Focus.KEYS; kbRows().getOrNull(ri)?.getOrNull(ci)?.let { k -> typeKey(k.label) } }
             chipHits.firstOrNull { it.first.contains(x, y) }?.let { chipSel = it.second; shortcuts.getOrNull(it.second)?.let(::search) }
             cardHits.firstOrNull { it.first.contains(x, y) }?.let { sel = it.second; shown().getOrNull(it.second)?.let(::openDetails) }
         }
@@ -423,6 +444,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     override fun performClick(): Boolean = super.performClick()
 
     override fun onDetachedFromWindow() {
+        main.removeCallbacks(typingRunnable)
         main.removeCallbacksAndMessages(null)
         super.onDetachedFromWindow()
     }
@@ -430,22 +452,6 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
     // ------------------------------------------------------------------ layout + drawing
 
     private fun uFor(w: Int, h: Int) = min(h / 720f, w / 1280f).coerceAtLeast(0.2f)
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        val uu = uFor(w, h)
-        val lp = input.layoutParams as LayoutParams
-        lp.leftMargin = (32 * uu).toInt()
-        lp.topMargin = (90 * uu).toInt()
-        lp.rightMargin = (32 * uu + if (voiceAvailable) 186 * uu else 0f).toInt()
-        lp.height = (54 * uu).toInt()
-        lp.width = LayoutParams.MATCH_PARENT
-        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, 22 * uu)
-        val p = (14 * uu).toInt()
-        input.setPadding(p, 0, p, 0)
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-    }
 
     private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean, maxW: Float, align: Paint.Align = Paint.Align.LEFT) {
         if (maxW <= 4f || s.isEmpty()) return
@@ -527,44 +533,75 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         val lx = pad + measure("SLAMVISION", 34 * u, true) + 14 * u
         text(canvas, if (savedMode && !detailsOpen) "WATCH LATER" else "SEARCH ARCHIVE.ORG", lx, 47 * u, 22 * u, Color.WHITE, false, w / 3)
         text(canvas, "WATCH ONLY · NOTHING IS ADDED TO A CHANNEL", w - pad, 46 * u, 15 * u, dim, false, w / 2.6f, Paint.Align.RIGHT)
-        cardHits.clear(); chipHits.clear(); actionHits.clear(); seasonHits.clear(); epHits.clear()
+        cardHits.clear(); chipHits.clear(); actionHits.clear(); seasonHits.clear(); epHits.clear(); keyHits.clear()
         if (detailsOpen) drawDetails(canvas, w, h, pad) else drawResults(canvas, w, h, pad)
         drawFooter(canvas, w, h, pad)
     }
 
+    private fun drawKeyboard(c: Canvas, x0: Float, x1: Float, top: Float) {
+        // what you've typed
+        box(c, x0, top, x1, top + 50 * u, Color.BLACK)
+        if (focus == Focus.KEYS) {
+            fill.style = Paint.Style.STROKE; fill.strokeWidth = 2 * u; fill.color = yellow
+            r.set(x0, top, x1, top + 50 * u); c.drawRect(r, fill); fill.style = Paint.Style.FILL
+        }
+        val shownText = if (typed.isEmpty()) "TYPE A NAME…" else typed.uppercase(Locale.US) + "_"
+        tp.typeface = Fonts.bold(context); tp.textSize = 21 * u
+        // keep the end of a long search in view
+        var t = shownText
+        while (t.length > 1 && tp.measureText(t) > x1 - x0 - 24 * u) t = t.substring(1)
+        text(c, t, x0 + 12 * u, top + 33 * u, 21 * u, if (typed.isEmpty()) faint else Color.WHITE, typed.isNotEmpty(), x1 - x0 - 20 * u)
+        val kb = kbRows()
+        val cell = (x1 - x0) / 6f
+        val kh = 40 * u
+        var y = top + 58 * u
+        val focused = focus == Focus.KEYS
+        kb.forEachIndexed { ri, row ->
+            var cx = x0
+            row.forEachIndexed { ci, key ->
+                val kw = cell * key.span
+                val isSel = focused && ri == kbRow && ci == kbCol.coerceIn(0, row.lastIndex)
+                val rr = RectF(cx + 2 * u, y + 2 * u, cx + kw - 2 * u, y + kh - 2 * u)
+                keyHits.add(Triple(rr, ri, ci))
+                val bg = when {
+                    isSel -> yellow
+                    key.label == GO -> Color.rgb(22, 101, 52)
+                    key.span > 1 -> blue
+                    else -> navy
+                }
+                box(c, rr.left, rr.top, rr.right, rr.bottom, bg)
+                text(c, key.label, rr.centerX(), rr.centerY() + 7 * u, if (key.span > 1) 16 * u else 19 * u,
+                    if (isSel) navy else Color.WHITE, true, rr.width() - 4 * u, Paint.Align.CENTER)
+                cx += kw
+            }
+            y += kh
+        }
+    }
+
     private fun drawResults(c: Canvas, w: Float, h: Float, pad: Float) {
-        // search box frame + VOICE button
-        val boxTop = 90 * u; val boxBottom = 144 * u
-        val inputRight = w - pad - if (voiceAvailable) 186 * u else 0f
-        if (focus == Focus.INPUT) {
-            fill.style = Paint.Style.STROKE; fill.strokeWidth = 3 * u; fill.color = yellow
-            r.set(pad - 2 * u, boxTop - 2 * u, inputRight + 2 * u, boxBottom + 2 * u); c.drawRect(r, fill)
-            fill.style = Paint.Style.FILL
-        }
-        if (voiceAvailable) {
-            voiceRect = RectF(w - pad - 172 * u, boxTop, w - pad, boxBottom)
-            box(c, voiceRect.left, voiceRect.top, voiceRect.right, voiceRect.bottom, if (focus == Focus.VOICE) yellow else blue)
-            text(c, "VOICE SEARCH", voiceRect.centerX(), voiceRect.centerY() + 7 * u, 18 * u, if (focus == Focus.VOICE) navy else Color.WHITE, true, voiceRect.width(), Paint.Align.CENTER)
-        }
+        // left: SlamVision's own keyboard (works with every remote)
+        val kbX1 = pad + 290 * u
+        drawKeyboard(c, pad, kbX1, 88 * u)
+        val ax = kbX1 + 26 * u // results area
 
         // starter searches
-        val chipTop = 156 * u; val chipH = 32 * u
-        text(c, "TRY", pad, chipTop + 21 * u, 14 * u, faint, true, 60 * u)
-        var cx = pad + 44 * u
+        val chipTop = 88 * u; val chipH = 32 * u
+        text(c, "TRY", ax, chipTop + 21 * u, 14 * u, faint, true, 60 * u)
+        var cx = ax + 40 * u
         shortcuts.forEachIndexed { i, s ->
             val label = s.uppercase(Locale.US)
-            val cw = measure(label, 15 * u, true) + 24 * u
+            val cw = measure(label, 15 * u, true) + 22 * u
             if (cx + cw > w - pad) return@forEachIndexed
             val on = focus == Focus.CHIPS && i == chipSel
             val current = !savedMode && query.equals(s, ignoreCase = true)
             box(c, cx, chipTop, cx + cw, chipTop + chipH, if (on) yellow else if (current) blue else panel)
             text(c, label, cx + cw / 2, chipTop + 22 * u, 15 * u, if (on) navy else Color.WHITE, true, cw, Paint.Align.CENTER)
             chipHits.add(RectF(cx, chipTop, cx + cw, chipTop + chipH) to i)
-            cx += cw + 10 * u
+            cx += cw + 8 * u
         }
 
         val list = shown()
-        val top = 220 * u
+        val top = 152 * u
         val bottom = h - 80 * u
         val title = when {
             savedMode -> "YOUR WATCH LATER"
@@ -576,24 +613,25 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             !savedMode && list.isNotEmpty() -> "${list.size}${if (more) "+" else ""} FOUND"
             else -> ""
         }
-        text(c, title, pad, top, 22 * u, Color.WHITE, true, w - 2 * pad - 220 * u)
-        if (count.isNotEmpty()) text(c, count, w - pad, top, 17 * u, yellow, false, 220 * u, Paint.Align.RIGHT)
-        val gridTop = top + 16 * u
+        text(c, title, ax, top, 20 * u, Color.WHITE, true, w - pad - ax - 200 * u)
+        if (count.isNotEmpty()) text(c, count, w - pad, top, 16 * u, yellow, false, 200 * u, Paint.Align.RIGHT)
+        val gridTop = top + 14 * u
 
         if (list.isEmpty()) {
             val lines = when {
                 savedMode -> listOf("NOTHING SAVED YET", "OPEN ANY SEARCH RESULT AND PICK + WATCH LATER")
                 loading -> listOf("SEARCHING ARCHIVE.ORG…")
-                error != null -> listOf(error!!.uppercase(Locale.US), "PRESS OK ON THE SEARCH BOX, THEN SEARCH, TO TRY AGAIN")
+                error != null -> listOf(error!!.uppercase(Locale.US), "PICK SEARCH ON THE KEYBOARD TO TRY AGAIN")
                 query.isNotEmpty() -> listOf("NOTHING FOUND", "TRY A WRESTLER, PROMOTION OR SHOW NAME")
-                else -> listOf("PRESS OK TO TYPE  ·  THE KEYBOARD'S MIC WORKS TOO", "OR PICK ONE OF THE SEARCHES ABOVE")
+                else -> listOf("TYPE WITH THE KEYBOARD ON THE LEFT, THEN PICK SEARCH",
+                    if (voiceAvailable) "OR PICK VOICE SEARCH AND SAY IT, OR A SEARCH ABOVE" else "OR PICK ONE OF THE SEARCHES ABOVE")
             }
-            lines.forEachIndexed { i, l -> text(c, l, pad, gridTop + 60 * u + i * 34 * u, 20 * u, if (i == 0) (if (error != null && !savedMode) red else yellow) else dim, i == 0, w - 2 * pad) }
+            lines.forEachIndexed { i, l -> text(c, l, ax, gridTop + 60 * u + i * 34 * u, 19 * u, if (i == 0) (if (error != null && !savedMode) red else yellow) else dim, i == 0, w - pad - ax) }
             return
         }
 
-        val gap = 14 * u
-        val cardW = (w - 2 * pad - gap * (cols - 1)) / cols
+        val gap = 12 * u
+        val cardW = (w - pad - ax - gap * (cols - 1)) / cols
         val posterH = cardW * 0.62f
         val cardH = posterH + 66 * u
         visRows = max(1, ((bottom - gridTop + gap) / (cardH + gap)).toInt())
@@ -605,7 +643,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             for (cc in 0 until cols) {
                 val i = (topRow + vr) * cols + cc
                 val hit = list.getOrNull(i) ?: break
-                val x0 = pad + cc * (cardW + gap)
+                val x0 = ax + cc * (cardW + gap)
                 val y0 = gridTop + vr * (cardH + gap)
                 val isSel = gridFocused && i == sel
                 cardHits.add(RectF(x0, y0, x0 + cardW, y0 + cardH) to i)
@@ -735,10 +773,9 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
             detailsOpen && playable && seasons.size > 1 -> "▲▼ CHOOSE  ·  ◀ ▶ SEASONS / EPISODES  ·  OK PLAY  ·  BACK RESULTS"
             detailsOpen && playable -> "▲▼ CHOOSE  ·  OK PLAY  ·  BACK RESULTS"
             detailsOpen -> "BACK RESULTS"
-            focus == Focus.INPUT -> "OK TYPE (OR TAP THE MIC)  ·  ▼ STARTER SEARCHES  ·  BACK ON DEMAND"
-            focus == Focus.VOICE -> "OK SAY IT  ·  ◀ TYPE  ·  BACK ON DEMAND"
-            focus == Focus.CHIPS -> "◀ ▶ CHOOSE  ·  OK SEARCH IT  ·  ▲ TYPE  ·  ▼ RESULTS  ·  BACK ON DEMAND"
-            else -> "OK OPEN  ·  ▲ STARTER SEARCHES  ·  CH+/− PAGE  ·  BACK ON DEMAND"
+            focus == Focus.KEYS -> "OK TYPE  ·  PICK SEARCH (OR PRESS ▶❚❚) TO SEARCH  ·  ▶ RESULTS  ·  BACK ON DEMAND"
+            focus == Focus.CHIPS -> "◀ ▶ CHOOSE  ·  OK SEARCH IT  ·  ◀ KEYBOARD  ·  ▼ RESULTS  ·  BACK ON DEMAND"
+            else -> "OK OPEN  ·  ◀ KEYBOARD  ·  ▲ STARTER SEARCHES  ·  CH+/− PAGE  ·  BACK ON DEMAND"
         }
         text(c, hint, w - pad, y0 + 40 * u, 16 * u, cyan, false, w - 2 * pad, Paint.Align.RIGHT)
     }
