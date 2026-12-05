@@ -35,7 +35,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
-class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
+class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, ArchiveSearchView.Listener, ExitMenuView.Listener {
 
     companion object {
         private const val TAG = "SlamVision"
@@ -61,6 +61,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         private const val SKIP_MS = 30_000L
         private const val JUMP_MS = 120_000L
         private const val REQ_VOICE = 41
+        private const val REQ_VOICE_ARCHIVE = 42
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -90,6 +91,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
     private lateinit var confirmView: ConfirmView
     private lateinit var supportView: SupportView
     private lateinit var supportNoteView: SupportNoteView
+    private lateinit var archiveView: ArchiveSearchView
+    private lateinit var exitMenu: ExitMenuView
     private var launchNotePending = false
     private var launchNoteConsidered = false
     private var ratings: List<RatingRow> = emptyList()
@@ -137,6 +140,10 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
 
     // On Demand
     private var vodTape: Tape? = null
+    /** The tape playing came from Search Archive.org: BACK returns to its details, one retry on the sharp copy. */
+    private var vodFromArchive = false
+    private var archiveHq = ""
+    private var archiveTriedHq = false
     private var vodFails = 0
     private var wrestlersLoading = false
     private val vodSaveRunnable = object : Runnable {
@@ -257,6 +264,19 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         odView.listener = this
         odView.bookmarks = bookmarks
         odView.voiceAvailable = voiceIntent().resolveActivity(packageManager) != null
+        archiveView = ArchiveSearchView(this, io).also { v ->
+            v.visibility = View.GONE
+            v.listener = this
+            v.voiceAvailable = odView.voiceAvailable
+            val root = odView.parent as FrameLayout
+            root.addView(v, root.indexOfChild(odView) + 1, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        exitMenu = ExitMenuView(this).also { v ->
+            v.visibility = View.GONE
+            v.listener = this
+            val root = guideView.parent as FrameLayout
+            root.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
 
         val bold = Fonts.bold(this)
         val regular = Fonts.regular(this)
@@ -279,7 +299,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         val t = vodTape
         when {
             t != null -> startVod(t, resume = true)
-            odVisible() -> Unit
+            odVisible() || archiveVisible() -> Unit
             channels.isNotEmpty() -> tune(index)
         }
     }
@@ -416,7 +436,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
     }
 
     private fun tune(i: Int) {
-        if (channels.isEmpty() || vodTape != null || odVisible()) return
+        if (channels.isEmpty() || vodTape != null || odVisible() || archiveVisible()) return
         main.removeCallbacks(tuneRunnable)
         index = i.mod(channels.size)
         if (tunedIndex != index) {
@@ -667,7 +687,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
     private fun maybeShowLaunchNote() {
         if (launchNoteConsidered || !launchNotePending) return
         launchNoteConsidered = true
-        if (guideView.visibility == View.VISIBLE || odVisible() || vodTape != null) return
+        if (guideView.visibility == View.VISIBLE || odVisible() || archiveVisible() || vodTape != null) return
         if (confirmView.visibility == View.VISIBLE || supportView.visibility == View.VISIBLE) return
         SupportNote.markShown(prefs)
         launchNotePending = false
@@ -691,6 +711,67 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
     // ------------------------------------------------------------------ On Demand
 
     private fun odVisible() = ::odView.isInitialized && odView.visibility == View.VISIBLE
+    private fun archiveVisible() = ::archiveView.isInitialized && archiveView.visibility == View.VISIBLE
+    internal fun debugArchiveVisible() = archiveVisible()
+    internal fun debugExitMenuVisible() = ::exitMenu.isInitialized && exitMenu.visibility == View.VISIBLE
+
+    /** Stops live TV and opens Search Archive.org (from the On Demand rail or the BACK menu). */
+    private fun openArchiveSearch() {
+        token++
+        cancelPlaybackTimers()
+        main.removeCallbacks(tuneRunnable)
+        stopRatingsSession(flush = true)
+        runCatching { player?.stop() }
+        banner.visibility = View.GONE
+        noSignal.visibility = View.GONE
+        guideView.visibility = View.GONE
+        hideStatus()
+        odView.visibility = View.GONE
+        archiveView.show()
+    }
+
+    override fun onOpenArchiveSearch() = openArchiveSearch()
+
+    override fun onArchiveClose() {
+        archiveView.visibility = View.GONE
+        openOnDemand()
+    }
+
+    override fun onArchiveVoice() {
+        runCatching {
+            @Suppress("DEPRECATION")
+            startActivityForResult(voiceIntent(), REQ_VOICE_ARCHIVE)
+        }.onFailure { showStatus("VOICE SEARCH ISN'T AVAILABLE ON THIS TV", 2_500) }
+    }
+
+    override fun onArchivePlay(item: ArchiveItem, episode: ArchiveEpisode?) {
+        val tape = ArchiveApi.asTape(item, episode)
+        if (!tape.playable) { showStatus("CAN'T PLAY HERE", 2_500); return }
+        archiveHq = episode?.videoUrlHq ?: item.videoUrlHq
+        archiveTriedHq = false
+        vodFromArchive = true
+        archiveView.visibility = View.GONE
+        vodFails = 0
+        startVod(tape, resume = true)
+    }
+
+    // ------------------------------------------------------------------ BACK menu on live TV
+
+    private fun openExitMenu() {
+        banner.visibility = View.GONE
+        dialogKeys.reset()
+        exitMenu.show()
+    }
+
+    override fun onExitMenuChoice(choice: ExitMenuView.Choice) {
+        exitMenu.visibility = View.GONE
+        when (choice) {
+            ExitMenuView.Choice.ON_DEMAND -> openOnDemand()
+            ExitMenuView.Choice.SEARCH -> openArchiveSearch()
+            ExitMenuView.Choice.LEAVE -> finish()
+            ExitMenuView.Choice.KEEP_WATCHING -> Unit
+        }
+    }
 
     /** Stops live TV and shows the tape library. Lists are kept between visits; Continue watching is rebuilt. */
     private fun openOnDemand() {
@@ -727,7 +808,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         }
     }
 
-    private fun liveHint() = if (isTv) "▲▼ CHANNELS  ·  OK GUIDE  ·  ▼ WRONG CHANNEL?  ·  MENU ON DEMAND" else "SWIPE ▲▼ CHANNELS  ·  TAP GUIDE"
+    private fun liveHint() = if (isTv) "▲▼ CHANNELS  ·  OK GUIDE  ·  ▼ WRONG CHANNEL?  ·  BACK ON DEMAND" else "SWIPE ▲▼ CHANNELS  ·  TAP GUIDE"
 
     private fun currentReportTarget(): ReportTarget? {
         val vod = vodTape
@@ -742,7 +823,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
             val id = p.id.ifBlank { return null }
             return ReportTarget(ch.id, id, ch.displayName(), p.title, ch.number)
         }
-        if (vod == null && !odVisible()) {
+        if (vod == null && !odVisible() && !archiveVisible()) {
             val ch = channels.getOrNull(index) ?: return null
             val p = nowPlaying?.current?.program ?: playingProgram()
             val id = p?.id?.ifBlank { null } ?: return null
@@ -899,9 +980,10 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_VOICE || resultCode != RESULT_OK) return
+        if ((requestCode != REQ_VOICE && requestCode != REQ_VOICE_ARCHIVE) || resultCode != RESULT_OK) return
         val said = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!said.isNullOrBlank()) odView.setQuery(said)
+        if (said.isNullOrBlank()) return
+        if (requestCode == REQ_VOICE_ARCHIVE) archiveView.search(said) else odView.setQuery(said)
     }
 
     override fun onCloseOnDemand() {
@@ -937,6 +1019,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
 
     override fun onPlayTape(tape: Tape, resume: Boolean) {
         if (!tape.playable) { showStatus("THIS TAPE ISN'T AVAILABLE TO STREAM", 2_500); return }
+        vodFromArchive = false
         if (!resume) bookmarks.set(tape, 0)
         odView.visibility = View.GONE
         vodFails = 0
@@ -991,7 +1074,10 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         banner.visibility = View.GONE
         noSignal.visibility = View.GONE
         hideStatus()
-        openOnDemand()
+        if (vodFromArchive) {
+            vodFromArchive = false
+            archiveView.showDetails()
+        } else openOnDemand()
     }
 
     private fun onVodEnded() {
@@ -1011,6 +1097,21 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         val posMs = p?.currentPosition ?: 0L
         runCatching { p?.stop() }
         hideStatus()
+        if (vodFromArchive) {
+            // Archive.org search: the TV-friendly copy failed, try the sharp copy once, then give up gracefully.
+            val hq = archiveHq
+            if (!archiveTriedHq && hq.isNotBlank() && hq != t.parts.firstOrNull()?.url) {
+                archiveTriedHq = true
+                val sharp = t.copy(parts = t.parts.map { it.copy(url = hq) })
+                vodTape = sharp
+                showNoSignal("NO SIGNAL", "Trying the sharper copy…")
+                scheduleRetry(2_000) { restartVodAt(sharp, part, posMs) }
+            } else {
+                showNoSignal("CAN'T PLAY HERE", "This video won't play on this TV. Back to your search…")
+                scheduleRetry(3_000) { closeVod(save = false) }
+            }
+            return
+        }
         vodFails++
         when {
             vodFails <= 1 -> {
@@ -1060,11 +1161,15 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         val t = vodTape ?: return
         bannerNum.text = "OD"
         val ch = channels.firstOrNull { it.id == t.channelId }
-        bannerChannel.text = listOfNotNull("ON DEMAND", ch?.let { "CH ${it.number} ${it.displayName()}" }).joinToString("  ·  ").uppercase(Locale.US)
+        bannerChannel.text = listOfNotNull(if (vodFromArchive) "ARCHIVE.ORG" else "ON DEMAND", ch?.let { "CH ${it.number} ${it.displayName()}" }).joinToString("  ·  ").uppercase(Locale.US)
         bannerTitle.text = t.title
         bannerEpisode.text = listOf(t.episode, if (t.episode.contains(t.year)) "" else t.year, if (t.parts.size > 1) "${t.parts.size} PARTS" else "")
             .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
-        bannerHint.text = if (isTv) "◀ ▶ 30 SEC  ·  PLAY/PAUSE  ·  ▼ WRONG CHANNEL?  ·  BACK LIBRARY" else "SWIPE ◀ ▶ 30 SEC  ·  TAP PAUSE"
+        bannerHint.text = when {
+            !isTv -> "SWIPE ◀ ▶ 30 SEC  ·  TAP PAUSE"
+            vodFromArchive -> "◀ ▶ 30 SEC  ·  PLAY/PAUSE  ·  BACK DETAILS"
+            else -> "◀ ▶ 30 SEC  ·  PLAY/PAUSE  ·  ▼ WRONG CHANNEL?  ·  BACK LIBRARY"
+        }
         bannerSlot = null
         updateBannerTimes()
         bannerReport.visibility = if (t.identifier.isNotBlank()) android.view.View.VISIBLE else android.view.View.GONE
@@ -1111,7 +1216,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
                 if (reportBannerFocus) { reportBannerFocus = false; styleReportBanner() }
                 else closeVod()
             }
-            KeyEvent.KEYCODE_GUIDE -> if (first) { closeVod(); odView.visibility = View.GONE; openGuideFromVod() }
+            KeyEvent.KEYCODE_GUIDE -> if (first) { closeVod(); odView.visibility = View.GONE; archiveView.visibility = View.GONE; openGuideFromVod() }
             else -> return false
         }
         return true
@@ -1289,7 +1394,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> if (first) {
                 if (reportBannerFocus) { reportBannerFocus = false; styleReportBanner() }
                 else if (digitBuffer.isNotEmpty()) { digitBuffer = ""; digits.visibility = View.GONE; main.removeCallbacks(digitsRunnable) }
-                else askExit()
+                else openExitMenu()
             }
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> if (first) onDigit(keyCode - KeyEvent.KEYCODE_0)
             in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> if (first) onDigit(keyCode - KeyEvent.KEYCODE_NUMPAD_0)
@@ -1303,6 +1408,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         code == KeyEvent.KEYCODE_BUTTON_A
 
     private fun routeKey(code: Int, event: KeyEvent): Boolean = when {
+        archiveVisible() -> archiveView.handleKey(code, event)
         odView.visibility == View.VISIBLE -> odView.handleKey(code)
         guideView.visibility == View.VISIBLE -> guideView.handleKey(code)
         vodTape != null -> handleVodKey(code, event)
@@ -1313,6 +1419,11 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
         val code = event.keyCode
         if (confirmView.visibility == View.VISIBLE) {
             if (dialogKeys.accept(event)) confirmView.handleKey(code)
+            return true
+        }
+        if (exitMenu.visibility == View.VISIBLE) {
+            // Acts on key-up of a press that started while the menu was open, so the BACK that opened it can't pick.
+            if (dialogKeys.accept(event)) exitMenu.handleKey(code)
             return true
         }
         if (supportNoteView.visibility == View.VISIBLE) {
@@ -1337,16 +1448,6 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener {
             KeyEvent.ACTION_UP -> if (consumedDown.remove(code)) return true
         }
         return super.dispatchKeyEvent(event)
-    }
-
-    private fun askExit() {
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Leave SlamVision?")
-            .setPositiveButton("Exit") { _, _ -> finish() }
-            .setNegativeButton("Keep watching", null)
-            .create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
     }
 
     // ------------------------------------------------------------------ touch (phones / tablets)

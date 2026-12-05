@@ -116,13 +116,14 @@ class ParsingTest {
     @Test fun railCoversEveryChannelOnce() {
         val channels = Api.parseChannels(res("channels.json"))
         val secs = OdCatalog.buildSections(channels, null, hasContinue = false, thisYear = 2026)
-        assertEquals(OdSection.Kind.SEARCH, secs[0].kind)
+        assertEquals(OdSection.Kind.ARCHIVE, secs[0].kind)
+        assertEquals(OdSection.Kind.SEARCH, secs[1].kind)
         assertTrue(secs.none { it.kind == OdSection.Kind.CONTINUE })
         val chIds = secs.flatMap { s -> s.subs.mapNotNull { it.query.channelId } }
         assertEquals(channels.size, chIds.size)
         assertEquals(channels.map { it.id }.toSet(), chIds.toSet())
         val withCw = OdCatalog.buildSections(channels, listOf(Wrestler("Sting", 3)), hasContinue = true, thisYear = 2026)
-        assertEquals(OdSection.Kind.CONTINUE, withCw[1].kind)
+        assertEquals(OdSection.Kind.CONTINUE, withCw[2].kind)
         assertEquals("Sting", withCw.first { it.title == "WRESTLERS" }.subs[0].query.wrestler)
         assertEquals(2026, withCw.last().subs[0].query.yearFrom)
         assertEquals("1:05", OnDemandView.hms(65.0))

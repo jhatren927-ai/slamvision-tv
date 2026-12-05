@@ -1,0 +1,238 @@
+package com.slamvision.tv
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.Duration
+import java.util.concurrent.Executor
+
+/**
+ * Search Archive.org & Watch + the BACK menu, driven with the remote's keys against saved site answers
+ * and rendered to PNGs (written to ../docs when SLAMVISION_SHOTS is set).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-xhdpi")
+class ArchiveSearchTest {
+    private fun res(name: String) = javaClass.classLoader!!.getResource(name)!!.readText()
+    private val ctx: Context = RuntimeEnvironment.getApplication()
+    private fun idle(ms: Long = 0) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms)) }
+
+    /** Runs "background" work right away (posters really download, so the PNGs look like the TV). */
+    private val direct = Executor { r -> r.run() }
+
+    private fun down(code: Int, repeat: Int = 0) = KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, repeat)
+
+    private fun shot(v: View, name: String) {
+        repeat(2) {
+            val bmp = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
+            v.draw(Canvas(bmp))
+            idle()
+            if (it == 1) {
+                val dir = System.getenv("SLAMVISION_SHOTS")?.let(::File) ?: return
+                dir.mkdirs()
+                File(dir, name).outputStream().use { o -> bmp.compress(Bitmap.CompressFormat.PNG, 100, o) }
+            }
+        }
+    }
+
+    private fun layout(v: View) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY))
+        v.layout(0, 0, 1920, 1080)
+    }
+
+    private class Rec : ArchiveSearchView.Listener {
+        val played = ArrayList<Pair<ArchiveItem, ArchiveEpisode?>>()
+        var closed = 0
+        var voice = 0
+        override fun onArchivePlay(item: ArchiveItem, episode: ArchiveEpisode?) { played.add(item to episode) }
+        override fun onArchiveClose() { closed++ }
+        override fun onArchiveVoice() { voice++ }
+    }
+
+    private fun bind(): Pair<ArchiveSearchView, Rec> {
+        val v = ArchiveSearchView(ctx, direct)
+        val rec = Rec()
+        v.listener = rec
+        v.voiceAvailable = true
+        val page = ArchiveApi.parsePage(res("archive_search_hogan.json"))
+        val unplayable = page.results[2].copy(id = "test-unplayable", playable = false, title = "A dark item nobody can play")
+        val seasons = page.results[3].copy(id = "test-seasons", title = "Two seasons test", episodeCount = 6)
+        val hits = listOf(page.results[0], page.results[10], unplayable, seasons) + page.results.drop(4)
+        v.searchFn = { _, p -> if (p == 1) ArchivePage(hits, 1, true) else ArchivePage(page.results.take(3).map { it.copy(id = it.id + "-p$p") }, p, false) }
+        v.itemFn = { id ->
+            when (id) {
+                "test-unplayable" -> ArchiveApi.parseItem(res("archive_item_unplayable.json"))
+                "test-seasons" -> ArchiveApi.parseItem(res("archive_item_seasons.json"))
+                "highlights-of-wrestlemania-1985-dn-02" -> ArchiveApi.parseItem(res("archive_item_single.json"))
+                else -> ArchiveApi.parseItem(res("archive_item_series.json"))
+            }
+        }
+        layout(v)
+        v.show()
+        idle()
+        return v to rec
+    }
+
+    @Test fun searchOpenPlayAndBack() {
+        val (v, rec) = bind()
+        assertEquals("INPUT", v.debugFocus())
+        shot(v, "archive-start.png")
+        v.search("hulk hogan")
+        idle()
+        val firstPage = v.debugHits()
+        assertTrue("one page of results (duplicates dropped)", firstPage >= 20)
+        assertEquals("GRID", v.debugFocus())
+        shot(v, "archive-results.png")
+
+        // a series: OK opens details, OK plays the first episode
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        assertTrue(v.debugDetailsOpen())
+        shot(v, "archive-details-series.png")
+        v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN))
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        val (item, ep) = rec.played.single()
+        assertNotNull("a series plays an episode", ep)
+        assertEquals(item.episodes[1].videoUrl, ep!!.videoUrl)
+        val tape = ArchiveApi.asTape(item, ep)
+        assertTrue(tape.playable)
+        assertEquals("", tape.channelId)
+        assertEquals("", tape.identifier) // never offered as a wrong-channel report
+
+        // BACK steps back one screen at a time: details -> results -> On Demand
+        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        assertFalse(v.debugDetailsOpen())
+        assertEquals("GRID", v.debugFocus())
+        // a single video: one PLAY row
+        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        shot(v, "archive-details-single.png")
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        assertNull("a single video plays as itself", rec.played.last().second)
+        assertTrue(rec.played.last().first.videoUrl.endsWith(".mp4"))
+        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+
+        // can't play here: no PLAY, OK does nothing
+        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        shot(v, "archive-cant-play.png")
+        val before = rec.played.size
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        assertEquals(before, rec.played.size)
+        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+
+        // seasons: season 1 first, then 2, then the unnumbered ones; LEFT/RIGHT between the lists
+        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER)); idle()
+        assertEquals(listOf("SEASON 1", "SEASON 2", "EPISODES"), v.debugSeasons().map { it.label })
+        assertEquals(listOf(1, 2, 3), v.debugSeasons()[0].episodes.map { it.episode })
+        assertEquals("SEASONS", v.debugFocus())
+        v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN))
+        shot(v, "archive-details-seasons.png")
+        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        assertEquals(2, rec.played.last().second!!.season)
+        assertEquals(1, rec.played.last().second!!.episode)
+        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+
+        // more results load near the end of the grid
+        repeat(6) { v.handleKey(KeyEvent.KEYCODE_DPAD_DOWN, down(KeyEvent.KEYCODE_DPAD_DOWN)); shot(v, "archive-more.png") }
+        assertTrue("page 2 appended", v.debugHits() > firstPage)
+
+        // UP from the top row returns to the search box, BACK leaves to On Demand
+        repeat(10) { v.handleKey(KeyEvent.KEYCODE_DPAD_UP, down(KeyEvent.KEYCODE_DPAD_UP)) }
+        assertEquals("INPUT", v.debugFocus())
+        v.handleKey(KeyEvent.KEYCODE_BACK, down(KeyEvent.KEYCODE_BACK))
+        assertEquals(1, rec.closed)
+    }
+
+    @Test fun archiveNotAnsweringIsFriendly() {
+        val (v, _) = bind()
+        v.searchFn = { _, _ -> throw ArchiveError(ArchiveApi.NOT_ANSWERING) }
+        v.search("wcw")
+        idle()
+        assertEquals(ArchiveApi.NOT_ANSWERING, v.debugError())
+        assertEquals("INPUT", v.debugFocus())
+        shot(v, "archive-error.png")
+    }
+
+    @Test fun voiceButtonAndOkOnSearchBox() {
+        val (v, rec) = bind()
+        // RIGHT at the end of the (empty) box reaches VOICE SEARCH
+        v.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT, down(KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertEquals("VOICE", v.debugFocus())
+        v.handleKey(KeyEvent.KEYCODE_DPAD_CENTER, down(KeyEvent.KEYCODE_DPAD_CENTER))
+        assertEquals(1, rec.voice)
+        v.handleKey(KeyEvent.KEYCODE_DPAD_LEFT, down(KeyEvent.KEYCODE_DPAD_LEFT))
+        assertEquals("INPUT", v.debugFocus())
+        // letters go to the system text box (not swallowed)
+        assertFalse(v.handleKey(KeyEvent.KEYCODE_W, down(KeyEvent.KEYCODE_W)))
+    }
+
+    private class MenuRec : ExitMenuView.Listener {
+        val picks = ArrayList<ExitMenuView.Choice>()
+        override fun onExitMenuChoice(choice: ExitMenuView.Choice) { picks.add(choice) }
+    }
+
+    @Test fun backMenuOffersOnDemandFirst() {
+        val m = ExitMenuView(ctx)
+        val rec = MenuRec()
+        m.listener = rec
+        layout(m)
+        m.show()
+        assertEquals(ExitMenuView.Choice.ON_DEMAND, m.selected())
+        shot(m, "back-menu.png")
+        m.handleKey(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(ExitMenuView.Choice.ON_DEMAND, rec.picks.last())
+        m.show()
+        m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(ExitMenuView.Choice.SEARCH, m.selected())
+        m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT); m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT); m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(ExitMenuView.Choice.LEAVE, m.selected())
+        m.handleKey(KeyEvent.KEYCODE_BACK)
+        assertEquals(ExitMenuView.Choice.KEEP_WATCHING, rec.picks.last())
+        // the BACK press that opened the menu can't pick anything: only presses that start while it shows count
+        val gate = DialogKeyGate()
+        gate.reset()
+        assertFalse(gate.accept(KeyEvent(0, 0, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)))
+    }
+
+    @Test fun parsing() {
+        val page = ArchiveApi.parsePage(res("archive_search_hogan.json"))
+        assertEquals(24, page.results.size)
+        assertTrue(page.more)
+        assertTrue(page.results.all { it.poster.startsWith("https://archive.org/services/img/") })
+        assertTrue(page.results.any { it.airsOn.startsWith("CH ") })
+        assertEquals("CH 126", ArchiveApi.airsTag("CH 126 New Japan Pro-Wrestling"))
+        assertEquals("", ArchiveApi.airsTag(""))
+        val series = ArchiveApi.parseItem(res("archive_item_series.json"))
+        assertEquals(18, series.episodes.size)
+        assertEquals(1, ArchiveApi.seasons(series.episodes).size)
+        val single = ArchiveApi.parseItem(res("archive_item_single.json"))
+        assertTrue(ArchiveApi.seasons(single.episodes).isEmpty())
+        assertTrue(ArchiveApi.asTape(single, null).parts.single().url.endsWith(".mp4"))
+        val dark = ArchiveApi.parseItem(res("archive_item_unplayable.json"))
+        assertFalse(dark.hit.playable)
+        assertFalse(ArchiveApi.asTape(dark, null).playable)
+        assertEquals("Too many searches, wait a minute and try again", ArchiveApi.errorMessage(429, ""))
+        assertEquals(ArchiveApi.NOT_ANSWERING, ArchiveApi.errorMessage(502, "<html>"))
+        assertEquals("Archive.org isn't answering, try again", ArchiveApi.errorMessage(502, """{"detail":"Archive.org isn't answering, try again"}"""))
+        assertTrue(ArchiveApi.searchUrl("https://x", "hulk hogan", 2).endsWith("/api/archive/search?wrestling=1&page=2&q=hulk%20hogan"))
+    }
+}

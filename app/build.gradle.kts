@@ -22,8 +22,8 @@ android {
         minSdk = 21
         targetSdk = 35
         // Bump BOTH of these for every release you ship.
-        versionCode = 13
-        versionName = "1.6.5"
+        versionCode = 14
+        versionName = "1.7.0"
 
         // Where the channels/guide/now-playing feeds come from.
         buildConfigField("String", "API_BASE", "\"https://ring-channel-tv.emergent.host\"")
@@ -59,7 +59,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = true }
     // Robolectric renders the On Demand screen to PNGs in unit tests (docs/ screenshots).
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Conscrypt has no Linux ARM build; the tests make no TLS calls through it.
+        unitTests.all { it.systemProperty("robolectric.conscryptMode", "OFF") }
+    }
 
     lint {
         abortOnError = true
@@ -79,5 +83,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }

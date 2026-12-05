@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +30,7 @@ class OnDemandScreenshotTest {
 
     private val ctx: Context = RuntimeEnvironment.getApplication()
     private val played = ArrayList<Tape>()
+    private var archiveOpened = 0
 
     private fun pageFor(q: OdQuery, page: Int): TapePage {
         if (page > 1) return TapePage(emptyList(), -1, page, false)
@@ -75,6 +77,7 @@ class OnDemandScreenshotTest {
             override fun onPlayTape(tape: Tape, resume: Boolean) { played.add(tape) }
             override fun onCloseOnDemand() {}
             override fun onVoiceSearch() {}
+            override fun onOpenArchiveSearch() { archiveOpened++ }
             override fun onLoadList(list: OdList) {
                 val p = pageFor(list.query, list.nextPage)
                 list.loading = false
@@ -92,12 +95,12 @@ class OnDemandScreenshotTest {
         v.open(bm.continueWatching())
 
         val secs = OdCatalog.buildSections(channels, wrestlers, true, 2026)
-        // opens on Continue watching (index 1)
+        // opens on Continue watching (index 2, after SEARCH ARCHIVE.ORG and SEARCH)
         shot(v, "ondemand-continue.png")
 
         // Shows & eras -> Memphis Wrestling
         val showsIdx = secs.indexOfFirst { it.title == "SHOWS & ERAS" }
-        repeat(showsIdx - 1) { keys(v, KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(showsIdx - 2) { keys(v, KeyEvent.KEYCODE_DPAD_DOWN) }
         keys(v, KeyEvent.KEYCODE_DPAD_RIGHT)
         val memIdx = secs[showsIdx].subs.indexOfFirst { it.query.channelId == "memphis" }
         repeat(memIdx) { keys(v, KeyEvent.KEYCODE_DPAD_DOWN) }
@@ -117,7 +120,11 @@ class OnDemandScreenshotTest {
         // Back out to the rail, up to Search, type STARRCADE on the keyboard
         keys(v, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BACK)
         repeat(10) { keys(v, KeyEvent.KEYCODE_DPAD_UP) }
-        keys(v, KeyEvent.KEYCODE_DPAD_RIGHT)
+        // the first tile is SEARCH ARCHIVE.ORG: OK opens its own screen
+        shot(v, "ondemand-archive-tile.png")
+        keys(v, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("OK on the first tile opens Search Archive.org", 1, archiveOpened)
+        keys(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)
         "STARRCADE".forEach { c -> keys(v, KeyEvent.KEYCODE_A + (c - 'A')) }
         idle(400)
         keys(v, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -147,6 +154,7 @@ class OnDemandScreenshotTest {
             override fun onPlayTape(tape: Tape, resume: Boolean) {}
             override fun onCloseOnDemand() {}
             override fun onVoiceSearch() {}
+            override fun onOpenArchiveSearch() {}
             override fun onLoadList(list: OdList) { list.loading = false; v.listUpdated() }
         }
         v.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY))

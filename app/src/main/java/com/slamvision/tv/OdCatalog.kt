@@ -87,7 +87,7 @@ data class OdSub(val label: String, val badge: String, val count: Int, val query
 
 /** One entry in the left rail. */
 class OdSection(val title: String, val kind: Kind, val subs: List<OdSub> = emptyList(), val emptyText: String = "") {
-    enum class Kind { SEARCH, CONTINUE, NEW, GROUP }
+    enum class Kind { ARCHIVE, SEARCH, CONTINUE, NEW, GROUP }
 }
 
 /** Pure helpers for the On Demand screen (unit-tested). */
@@ -174,6 +174,8 @@ object OdCatalog {
     /** Left rail: Search, Continue watching, Just added, channels by kind, wrestlers, years. */
     fun buildSections(channels: List<Channel>, wrestlers: List<Wrestler>?, hasContinue: Boolean, thisYear: Int): List<OdSection> {
         val out = ArrayList<OdSection>()
+        // First tile: Search Archive.org & Watch (its own screen, watch only).
+        out.add(OdSection("SEARCH ARCHIVE.ORG", OdSection.Kind.ARCHIVE))
         out.add(OdSection("SEARCH", OdSection.Kind.SEARCH))
         if (hasContinue) out.add(OdSection("CONTINUE WATCHING", OdSection.Kind.CONTINUE))
         out.add(OdSection("JUST ADDED", OdSection.Kind.NEW))
