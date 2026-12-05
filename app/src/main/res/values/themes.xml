@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SlamVision" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/sv_bg</item>
+        <item name="android:colorBackground">@color/sv_bg</item>
+    </style>
+</resources>
