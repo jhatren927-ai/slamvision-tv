@@ -47,6 +47,9 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         // archive.org MP4s keep their index ("moov") at the front and it can be 10-25 MB, so the first
         // load may take a while on slow connections. We only declare NO SIGNAL when bytes stop flowing.
         private const val STALL_CHECK_MS = 20_000L
+        const val BUFFER_MIN_MS = 60_000
+        const val BUFFER_MAX_MS = 120_000
+        const val BUFFER_BYTES = 64 * 1024 * 1024
         private const val MAX_TUNE_WAIT_MS = 150_000L
         private const val BANNER_MS = 6_000L
         private const val MAX_FAIL_STREAK = 8
@@ -362,8 +365,13 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
                 }
                 override fun onTransferEnd(source: androidx.media3.datasource.DataSource, dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) {}
             })
+        // Archive.org sends each file as-is from one server, and some are slow: read up to 2 minutes ahead (capped at 64 MB
+        // so a 1080p tape can't run a Fire TV Stick out of memory) and, after a stall, wait for 6 s before resuming so the
+        // picture doesn't stop-start.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
+            .setBufferDurationsMs(BUFFER_MIN_MS, BUFFER_MAX_MS, 2_500, 6_000)
+            .setTargetBufferBytes(BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val p = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
