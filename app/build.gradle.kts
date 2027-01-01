@@ -22,8 +22,8 @@ android {
         minSdk = 21
         targetSdk = 35
         // Bump BOTH of these for every release you ship.
-        versionCode = 18
-        versionName = "1.7.4"
+        versionCode = 19
+        versionName = "1.7.5"
 
         // Where the channels/guide/now-playing feeds come from.
         buildConfigField("String", "API_BASE", "\"https://ring-channel-tv.emergent.host\"")

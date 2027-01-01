@@ -86,6 +86,22 @@ object Api {
 
     fun update(url: String): UpdateInfo = parseUpdate(getText(url))
 
+    /** Lighter copy switch: the tape on screen from the fastest Archive.org servers, tested at [atSec] into the file. */
+    fun fasterUrl(base: String, url: String, atSec: Long): String =
+        "$base/api/archive/faster?url=${URLEncoder.encode(url, "UTF-8")}&at=${atSec.coerceAtLeast(0)}"
+
+    fun faster(url: String, atSec: Long): List<FastSource> = parseFaster(getText(fasterUrl(BASE, url, atSec)))
+
+    fun parseFaster(text: String): List<FastSource> {
+        val arr = JSONObject(text).optJSONArray("sources") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val u = o.str("url") ?: return@mapNotNull null
+            FastSource(u, o.str("host") ?: "", if (o.isNull("mbps") || !o.has("mbps")) null else o.optDouble("mbps"),
+                o.optBoolean("lighter", false), o.str("label"))
+        }
+    }
+
     /** One page (24 tapes) of a channel's On Demand shelf. The site requires a filter, so we browse by channel. */
     fun onDemandPage(channelId: String, page: Int): TapePage =
         parseTapePage(getText("$BASE/api/ondemand?page=$page&channel_id=${URLEncoder.encode(channelId, "UTF-8")}"))

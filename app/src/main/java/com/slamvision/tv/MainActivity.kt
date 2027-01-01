@@ -166,6 +166,56 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
 
     private val stallRunnable = Runnable { checkStall() }
 
+    // Lighter copy switch: the same file from a faster Archive.org server when a tape keeps stalling
+    private val fast = StallSwitcher()
+    private val longStallRunnable = Runnable { if (player?.playbackState == Player.STATE_BUFFERING) requestFaster() }
+    private val slowStartRunnable = Runnable { if (!fast.played) requestFaster() }
+
+    private fun fastReset(url: String?) {
+        fast.reset(url)
+        main.removeCallbacks(longStallRunnable)
+        main.removeCallbacks(slowStartRunnable)
+        if (fast.base != null) main.postDelayed(slowStartRunnable, StallSwitcher.SLOW_START_MS)
+    }
+
+    private fun requestFaster() {
+        val p = player ?: return
+        val url = fast.base ?: return
+        if (!fast.canSwitch() || !visible || p.playbackState == Player.STATE_IDLE) return  // stopped: nothing to rescue
+        fast.busy = true
+        val at = p.currentPosition / 1000
+        val myToken = token
+        io.execute {
+            val res = runCatching { Api.faster(url, at) }
+            main.post {
+                fast.busy = false
+                if (myToken != token || fast.base != url || isFinishing) return@post
+                res.onFailure { Log.w(TAG, "faster check failed", it) }
+                val s = res.getOrNull()?.let { fast.pick(it) } ?: return@post
+                switchSource(s)
+            }
+        }
+    }
+
+    /** Same tape, same spot, new server (or Archive's smaller file of the same upload). */
+    private fun switchSource(s: FastSource) {
+        val p = player ?: return
+        val idx = p.currentMediaItemIndex
+        if (idx !in 0 until p.mediaItemCount) return
+        val pos = p.currentPosition
+        val items = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }.toMutableList()
+        items[idx] = items[idx].buildUpon().setUri(s.url).build()
+        Log.i(TAG, "faster source ${s.host} (${s.mbps} Mbps)${if (s.lighter) " lighter ${s.label}" else ""} @ ${pos / 1000}s")
+        p.setMediaItems(items, idx, pos)
+        p.prepare()
+        p.playWhenReady = true
+        armStallWatchdog()
+        main.removeCallbacks(longStallRunnable)
+        main.removeCallbacks(slowStartRunnable)
+        main.postDelayed(slowStartRunnable, StallSwitcher.SLOW_START_MS)
+        showStatus(if (s.lighter) "SLOW TAPE · SWITCHED TO A LIGHTER COPY" else "SLOW ARCHIVE SERVER · SWITCHED TO A FASTER ONE", 5_000)
+    }
+
     private fun armStallWatchdog() {
         main.removeCallbacks(stallRunnable)
         stallLastBytes = bytesLoaded.get()
@@ -383,9 +433,19 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
             override fun onPlaybackStateChanged(state: Int) {
                 Log.i(TAG, "player state=$state pos=${p.currentPosition} buffered=${p.bufferedPosition}")
                 when (state) {
-                    Player.STATE_BUFFERING -> armStallWatchdog()
+                    Player.STATE_BUFFERING -> {
+                        armStallWatchdog()
+                        if (fast.onStall()) requestFaster()
+                        else if (fast.stallCounts()) {
+                            main.removeCallbacks(longStallRunnable)
+                            main.postDelayed(longStallRunnable, StallSwitcher.LONG_STALL_MS)
+                        }
+                    }
                     Player.STATE_READY -> {
                         main.removeCallbacks(stallRunnable)
+                        fast.played = true
+                        main.removeCallbacks(longStallRunnable)
+                        main.removeCallbacks(slowStartRunnable)
                         vodFails = 0
                         if (status.text.startsWith("TUNING") || status.text.startsWith("LOADING TAPE") || status.text.startsWith("BUFFERING")) status.visibility = View.GONE
                         noSignal.visibility = View.GONE
@@ -398,6 +458,11 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
                     }
                     else -> main.removeCallbacks(stallRunnable)
                 }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // the next part of a tape started by itself: its own link, a fresh start for the switch
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) fastReset(mediaItem?.localConfiguration?.uri?.toString())
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -445,6 +510,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
     private fun cancelPlaybackTimers() {
         main.removeCallbacks(programEndRunnable)
         main.removeCallbacks(stallRunnable)
+        main.removeCallbacks(longStallRunnable)
+        main.removeCallbacks(slowStartRunnable)
         main.removeCallbacks(retryRunnable)
         retryAction = null
     }
@@ -520,6 +587,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         p.setMediaItem(item, offsetMs)
         p.prepare()
         p.playWhenReady = true
+        fastReset(url)
         startRatingsSession(ch.id, "live", slot.program.id.ifBlank { null })
         showBanner(ch, slot, fill)
         main.removeCallbacks(programEndRunnable)
@@ -558,6 +626,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         if (!visible || channels.isEmpty()) return
         Log.w(TAG, "stream failed: $reason")
         main.removeCallbacks(stallRunnable)
+        main.removeCallbacks(longStallRunnable)
+        main.removeCallbacks(slowStartRunnable)
         main.removeCallbacks(programEndRunnable)
         runCatching { player?.stop() }
         hideStatus()
@@ -1077,6 +1147,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         p.setMediaItems(items, part, (pos * 1000).toLong())
         p.prepare()
         p.playWhenReady = true
+        fastReset(tape.parts.getOrNull(part)?.url)
         startRatingsSession(tape.channelId, "vod", tape.identifier.ifBlank { null })
         showStatus(if (startSec > 0) "LOADING TAPE · RESUMING AT ${OnDemandView.hms(startSec)}" else "LOADING TAPE…")
         stallChannelNumber = 0
@@ -1129,6 +1200,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         if (!visible) return
         Log.w(TAG, "vod failed: $reason")
         main.removeCallbacks(stallRunnable)
+        main.removeCallbacks(longStallRunnable)
+        main.removeCallbacks(slowStartRunnable)
         val p = player
         val part = p?.currentMediaItemIndex ?: 0
         val posMs = p?.currentPosition ?: 0L
@@ -1174,6 +1247,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         pl.setMediaItems(items, part.coerceIn(0, items.lastIndex), posMs)
         pl.prepare()
         pl.playWhenReady = true
+        fastReset(t.parts.getOrNull(part.coerceIn(0, items.lastIndex))?.url)
         showStatus("LOADING TAPE…")
         armStallWatchdog()
     }
@@ -1184,6 +1258,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
         val cur = vodElapsedSec() ?: return
         val target = (cur + deltaMs / 1000.0).coerceIn(0.0, (t.durationSec - 5).coerceAtLeast(0.0))
         val (part, pos) = t.locate(target)
+        fast.seeking()
         p.seekTo(part, (pos * 1000).toLong())
         showVodBanner()
     }

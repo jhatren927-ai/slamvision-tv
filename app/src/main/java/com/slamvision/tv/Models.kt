@@ -62,6 +62,9 @@ data class Slot(
     fun contains(t: Long) = t in startMs until endMs
 }
 
+/** The same tape from one Archive.org server (or Archive's own smaller file of it): GET /api/archive/faster. */
+data class FastSource(val url: String, val host: String, val mbps: Double?, val lighter: Boolean, val label: String?)
+
 data class NowPlaying(
     val channel: Channel?,
     val serverTimeMs: Long,
