@@ -68,6 +68,8 @@ data class NowPlaying(
     val current: Slot?,
     val offsetSec: Double,
     val upNext: List<Slot>,
+    /** The site's "find another copy" search for what's on (BACK menu › FIND ANOTHER COPY). */
+    val findQuery: String? = null,
 )
 
 data class GuideRow(val channel: Channel, val slots: List<Slot>)

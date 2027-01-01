@@ -184,6 +184,8 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
             Log.i(TAG, "still loading: +%.1f MB in last check".format(Locale.US, mb))
             if (status.visibility == View.VISIBLE && status.text.startsWith("TUNING")) {
                 showStatus("TUNING CH $stallChannelNumber…  LOADING TAPE")
+            } else if (vodTape == null && p.currentPosition > 5_000 && findQueryForPlaying() != null) {
+                showStatus("BUFFERING…  BACK › FIND ANOTHER COPY")  // a slow Archive server mid-show: point at other uploads
             }
             stallLastBytes = bytes
             main.postDelayed(stallRunnable, STALL_CHECK_MS)
@@ -385,7 +387,7 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
                     Player.STATE_READY -> {
                         main.removeCallbacks(stallRunnable)
                         vodFails = 0
-                        if (status.text.startsWith("TUNING") || status.text.startsWith("LOADING TAPE")) status.visibility = View.GONE
+                        if (status.text.startsWith("TUNING") || status.text.startsWith("LOADING TAPE") || status.text.startsWith("BUFFERING")) status.visibility = View.GONE
                         noSignal.visibility = View.GONE
                         attemptsOnChannel = 0
                         failStreak = 0
@@ -779,14 +781,30 @@ class MainActivity : Activity(), GuideView.Listener, OnDemandView.Listener, Arch
     private fun openExitMenu() {
         banner.visibility = View.GONE
         dialogKeys.reset()
-        exitMenu.show()
+        exitMenu.show(findQueryForPlaying())
     }
+
+    /** The site's "find another copy" search, only while the tape it describes is the one on screen. */
+    private fun findQueryForPlaying(): String? {
+        val np = nowPlaying ?: return null
+        val on = playing?.program?.id ?: return null
+        return np.findQuery?.takeIf { np.current?.program?.id == on }
+    }
+
+    internal fun debugOpenExitMenu(find: String?) { dialogKeys.reset(); exitMenu.show(find) }
+    internal fun debugArchiveAltMode() = archiveView.debugAltMode()
+    internal fun debugArchiveQuery() = archiveView.debugQuery()
 
     override fun onExitMenuChoice(choice: ExitMenuView.Choice) {
         exitMenu.visibility = View.GONE
         when (choice) {
             ExitMenuView.Choice.ON_DEMAND -> openOnDemand()
             ExitMenuView.Choice.SEARCH -> openArchiveSearch()
+            ExitMenuView.Choice.FIND_COPY -> {
+                val q = exitMenu.findQuery
+                openArchiveSearch()
+                if (q != null) archiveView.findCopy(q)
+            }
             ExitMenuView.Choice.LEAVE -> finish()
             ExitMenuView.Choice.KEEP_WATCHING -> Unit
         }

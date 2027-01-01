@@ -57,8 +57,22 @@ class BackMenuActivityTest {
         assertFalse(a.isFinishing)
         // LEAVE is the last choice and really leaves
         press(a, KeyEvent.KEYCODE_BACK)
-        repeat(3) { press(a, KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(5) { press(a, KeyEvent.KEYCODE_DPAD_RIGHT) }  // LEAVE is last, with or without FIND ANOTHER COPY
         press(a, KeyEvent.KEYCODE_DPAD_CENTER)
         assertTrue(a.isFinishing)
+    }
+
+    @Test fun findAnotherCopyIsThirdWhileATapeIsOn() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        idle()
+        a.debugOpenExitMenu("WWF Raw 1997")
+        assertTrue(a.debugExitMenuVisible())
+        press(a, KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(a, KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(a, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertFalse(a.debugExitMenuVisible())
+        assertTrue("FIND ANOTHER COPY opens Search Archive.org", a.debugArchiveVisible())
+        assertTrue("…showing other copies", a.debugArchiveAltMode())
+        assertFalse(a.isFinishing)
     }
 }

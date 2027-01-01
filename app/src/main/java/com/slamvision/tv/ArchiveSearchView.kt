@@ -52,7 +52,11 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
 
     var listener: Listener? = null
     /** Site calls; swapped for saved data in tests. They run on [io]. */
-    var searchFn: (String, Int) -> ArchivePage = ArchiveApi::search
+    var searchFn: (String, Int) -> ArchivePage = { q, p -> ArchiveApi.search(q, p) }
+    /** "Find another copy": page 1 broadens (drops words) until Archive.org finds something. */
+    var findFn: (String, Int) -> ArchivePage = { q, p -> ArchiveApi.search(q, p, broaden = true) }
+    private var broadenMode = false
+    private var altMode = false  // showing other copies of the tape that was on screen
     var itemFn: (String) -> ArchiveItem = ArchiveApi::item
     var watchLater: ArchiveWatchLater? = null
     /** Starter searches, from the site (same list built in). */
@@ -177,11 +181,21 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         submit()
     }
 
+    /** BACK menu › FIND ANOTHER COPY: other uploads of the tape that was on screen (watch only). */
+    fun findCopy(q: String) {
+        typed = q.trim().take(MAX_TYPED)
+        submit(find = true)
+    }
+
+    internal fun debugAltMode() = altMode
+
     /** Runs the typed search. [toResults] = move to the results (SEARCH key, a starter search, voice); a pause in typing stays on the keyboard. */
-    private fun submit(toResults: Boolean = true) {
+    private fun submit(toResults: Boolean = true, find: Boolean = false) {
         main.removeCallbacks(typingRunnable)
         val q = typed.trim()
         if (q.isEmpty()) return
+        broadenMode = find
+        altMode = find
         savedMode = false
         query = q
         hits = emptyList()
@@ -202,12 +216,14 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         loading = true
         val token = ++searchToken
         val q = query
+        val fn = if (broadenMode && p == 1) findFn else searchFn
         io.execute {
-            val res = runCatching { searchFn(q, p) }
+            val res = runCatching { fn(q, p) }
             main.post {
                 if (token != searchToken) return@post
                 loading = false
                 res.onSuccess { pg ->
+                    if (broadenMode) { pg.qUsed?.let { query = it; typed = it }; broadenMode = false }  // next pages: the search that worked
                     val seen = hits.map { it.id }.toHashSet()
                     hits = hits + pg.results.filter { seen.add(it.id) }
                     page = pg.page
@@ -606,6 +622,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
         val title = when {
             savedMode -> "YOUR WATCH LATER"
             query.isEmpty() -> "SEARCH ALL OF ARCHIVE.ORG"
+            altMode -> "OTHER COPIES OF “${query.uppercase(Locale.US)}”"
             else -> "RESULTS FOR “${query.uppercase(Locale.US)}”"
         }
         val count = when {
@@ -622,6 +639,7 @@ class ArchiveSearchView(context: Context, private val io: Executor) : FrameLayou
                 savedMode -> listOf("NOTHING SAVED YET", "OPEN ANY SEARCH RESULT AND PICK + WATCH LATER")
                 loading -> listOf("SEARCHING ARCHIVE.ORG…")
                 error != null -> listOf(error!!.uppercase(Locale.US), "PICK SEARCH ON THE KEYBOARD TO TRY AGAIN")
+                altMode && query.isNotEmpty() -> listOf("NO OTHER COPIES FOUND", "TRY FEWER WORDS ON THE KEYBOARD, OR A STARTER SEARCH")
                 query.isNotEmpty() -> listOf("NOTHING FOUND", "TRY A WRESTLER, PROMOTION OR SHOW NAME")
                 else -> listOf("TYPE WITH THE KEYBOARD ON THE LEFT, THEN PICK SEARCH",
                     if (voiceAvailable) "OR PICK VOICE SEARCH AND SAY IT, OR A SEARCH ABOVE" else "OR PICK ONE OF THE SEARCHES ABOVE")

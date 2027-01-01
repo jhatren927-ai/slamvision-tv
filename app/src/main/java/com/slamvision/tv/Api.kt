@@ -252,6 +252,7 @@ object Api {
             current = o.optJSONObject("current")?.let(::parseSlot),
             offsetSec = o.optDouble("offset_seconds", 0.0).let { if (it.isNaN()) 0.0 else it },
             upNext = (0 until upJson.length()).mapNotNull { upJson.optJSONObject(it)?.let(::parseSlot) },
+            findQuery = o.str("find_query")?.ifBlank { null },
         )
     }
 

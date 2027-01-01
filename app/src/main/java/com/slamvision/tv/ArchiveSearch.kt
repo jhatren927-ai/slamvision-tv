@@ -39,7 +39,8 @@ data class ArchiveEpisode(
 
 data class ArchiveItem(val hit: ArchiveHit, val videoUrl: String, val videoUrlHq: String, val episodes: List<ArchiveEpisode>)
 
-data class ArchivePage(val results: List<ArchiveHit>, val page: Int, val more: Boolean)
+/** [qUsed]: with broaden=1 ("find another copy"), the shorter search that actually found something. */
+data class ArchivePage(val results: List<ArchiveHit>, val page: Int, val more: Boolean, val qUsed: String? = null)
 
 data class ArchiveSeason(val label: String, val season: Int, val episodes: List<ArchiveEpisode>)
 
@@ -53,11 +54,12 @@ object ArchiveApi {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-    fun searchUrl(base: String, q: String, page: Int) = "$base/api/archive/search?wrestling=1&page=$page&q=${enc(q.trim())}"
+    fun searchUrl(base: String, q: String, page: Int, broaden: Boolean = false) =
+        "$base/api/archive/search?wrestling=1&page=$page&q=${enc(q.trim())}" + if (broaden) "&broaden=1" else ""
 
     fun itemUrl(base: String, id: String) = "$base/api/archive/item/${enc(id)}"
 
-    fun search(q: String, page: Int): ArchivePage = parsePage(get(searchUrl(Api.BASE, q, page)))
+    fun search(q: String, page: Int, broaden: Boolean = false): ArchivePage = parsePage(get(searchUrl(Api.BASE, q, page, broaden)))
 
     fun item(id: String): ArchiveItem = parseItem(get(itemUrl(Api.BASE, id)))
 
@@ -134,7 +136,8 @@ object ArchiveApi {
         val o = JSONObject(text)
         val arr = o.optJSONArray("results") ?: JSONArray()
         val hits = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseHit) }
-        return ArchivePage(hits, o.optInt("page", 1), o.optBoolean("more", false))
+        val used = if (o.isNull("q_used")) "" else o.optString("q_used")
+        return ArchivePage(hits, o.optInt("page", 1), o.optBoolean("more", false), used.ifBlank { null })
     }
 
     fun parseItem(text: String): ArchiveItem {

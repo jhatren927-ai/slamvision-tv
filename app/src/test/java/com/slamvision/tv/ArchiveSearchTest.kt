@@ -192,6 +192,38 @@ class ArchiveSearchTest {
         shot(v, "archive-shortcut-results.png")
     }
 
+    @Test fun findAnotherCopyBroadensThenPagesTheSearchThatWorked() {
+        val (v, _) = bind()
+        val found = v.searchFn("x", 1).results
+        val calls = ArrayList<String>()
+        v.findFn = { q, p -> calls.add("find:$q:$p"); ArchivePage(found.take(6), 1, true, qUsed = "Cactus Jack") }
+        v.searchFn = { q, p -> calls.add("search:$q:$p"); ArchivePage(found.drop(6).take(3), p, false) }
+        v.findCopy("Cactus Jack Dean Malenko")
+        idle()
+        assertTrue(v.debugAltMode())
+        assertEquals("Cactus Jack", v.debugQuery())  // shows and keeps the search that found copies
+        assertEquals("GRID", v.debugFocus())
+        assertEquals(6, v.debugHits())
+        shot(v, "archive-find-copy.png")
+        repeat(8) { key(v, KeyEvent.KEYCODE_DPAD_DOWN) }  // near the end: next page with the plain search
+        assertEquals(listOf("find:Cactus Jack Dean Malenko:1", "search:Cactus Jack:2"), calls)
+        // a new typed / starter search is a normal search again
+        v.search("WCW Nitro")
+        idle()
+        assertFalse(v.debugAltMode())
+    }
+
+    @Test fun findAnotherCopyWithNothingFound() {
+        val (v, _) = bind()
+        v.findFn = { _, p -> ArchivePage(emptyList(), p, false, qUsed = "Goto Naito") }
+        v.findCopy("Goto Naito")
+        idle()
+        assertTrue(v.debugAltMode())
+        assertEquals(0, v.debugHits())
+        assertEquals("KEYS", v.debugFocus())  // straight to the keyboard to try fewer words
+        shot(v, "archive-find-copy-none.png")
+    }
+
     @Test fun watchLaterSaveOpenRemove() {
         val prefs = ctx.getSharedPreferences("wl-test", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
@@ -307,6 +339,18 @@ class ArchiveSearchTest {
         assertEquals(ExitMenuView.Choice.LEAVE, m.selected())
         m.handleKey(KeyEvent.KEYCODE_BACK)
         assertEquals(ExitMenuView.Choice.KEEP_WATCHING, rec.picks.last())
+        // while a tape is on: FIND ANOTHER COPY sits third, after Search, with a one-line tip
+        m.show("WWF Raw 1997")
+        assertEquals(5, m.debugChoices().size)
+        assertEquals("WWF Raw 1997", m.findQuery)
+        shot(m, "back-menu-find.png")
+        m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT); m.handleKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(ExitMenuView.Choice.FIND_COPY, m.selected())
+        m.handleKey(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(ExitMenuView.Choice.FIND_COPY, rec.picks.last())
+        m.show(null)
+        assertEquals(4, m.debugChoices().size)
+        assertNull(m.findQuery)
         // the BACK press that opened the menu can't pick anything: only presses that start while it shows count
         val gate = DialogKeyGate()
         gate.reset()
@@ -323,6 +367,10 @@ class ArchiveSearchTest {
         assertEquals(listOf("WCW Nitro", "ECW"), ArchiveApi.parseShortcuts("""{"shortcuts":["WCW Nitro"," ","ECW"]}"""))
         assertEquals(16, Api.parseUpdate(javaClass.classLoader!!.getResource("slamvision-version.json")!!.readText()).versionCode)
         assertEquals("", ArchiveApi.airsTag(""))
+        assertEquals("WWF Raw 1997", Api.parseNow("""{"server_time":"2027-01-01T00:00:00Z","current":null,"up_next":[],"find_query":"WWF Raw 1997"}""").findQuery)
+        assertNull(Api.parseNow("""{"server_time":"2027-01-01T00:00:00Z","current":null,"up_next":[],"find_query":null}""").findQuery)
+        assertEquals("Cactus Jack", ArchiveApi.parsePage("""{"results":[],"page":1,"more":false,"q_used":"Cactus Jack"}""").qUsed)
+        assertNull(ArchiveApi.parsePage("""{"results":[],"page":1,"more":false,"q_used":null}""").qUsed)
         val series = ArchiveApi.parseItem(res("archive_item_series.json"))
         assertEquals(18, series.episodes.size)
         assertEquals(1, ArchiveApi.seasons(series.episodes).size)
